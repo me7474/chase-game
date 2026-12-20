@@ -104,12 +104,17 @@ local function inputDirection(): Vector3
 	return facingDirection()
 end
 
-local function faceDirection(dir: Vector3)
-	if dir.Magnitude < 1e-3 then
+-- Turn smoothly toward `dir` instead of snapping.
+local function faceDirection(dir: Vector3, dt: number)
+	local target = flat(dir)
+	if target.Magnitude < 1e-3 then
 		return
 	end
+	target = target.Unit
+	local alpha = 1 - math.exp(-Config.FacingTurnRate * dt)
+	local facing = safeUnit(facingDirection():Lerp(target, alpha), target)
 	local pos = root.Position
-	root.CFrame = CFrame.lookAt(pos, pos + dir)
+	root.CFrame = CFrame.lookAt(pos, pos + facing)
 end
 
 -- Initial upward velocity of a normal jump for this humanoid.
@@ -271,7 +276,7 @@ local function endWallRun()
 	setState("Default")
 end
 
-local function updateWallRun(elapsed: number, grounded: boolean)
+local function updateWallRun(dt: number, elapsed: number, grounded: boolean)
 	if grounded or elapsed >= Config.WallRunDuration then
 		endWallRun()
 		return
@@ -291,9 +296,9 @@ local function updateWallRun(elapsed: number, grounded: boolean)
 	wallAlongDir = safeUnit(along, Vector3.zero)
 
 	if wallAlongDir.Magnitude > 1e-3 then
-		faceDirection(wallAlongDir)
+		faceDirection(wallAlongDir, dt)
 	else
-		faceDirection(-wallNormal)
+		faceDirection(-wallNormal, dt)
 	end
 
 	local alpha = elapsed / Config.WallRunDuration
@@ -378,7 +383,6 @@ local function startSlide(direction: Vector3, startSpeed: number, kind: string)
 	slideDir = direction
 	slideSpeed = startSpeed
 	setState("Slide", kind)
-	faceDirection(slideDir)
 	drive(slideDir * slideSpeed, false)
 end
 
@@ -415,7 +419,7 @@ local function updateSlide(dt: number, elapsed: number, grounded: boolean)
 		slideDir = safeUnit(bent, slideDir)
 	end
 
-	faceDirection(slideDir)
+	faceDirection(slideDir, dt)
 	drive(slideDir * slideSpeed, false)
 end
 
@@ -429,7 +433,6 @@ local function startDive()
 	diveSpeed = math.max(Config.DiveStartSpeed, flat(root.AssemblyLinearVelocity).Magnitude)
 
 	setState("Dive")
-	faceDirection(diveDir)
 	drive(diveDir * diveSpeed, false)
 
 	local v = root.AssemblyLinearVelocity
@@ -450,6 +453,7 @@ local function updateDive(dt: number, elapsed: number, grounded: boolean)
 		end
 		return
 	end
+	faceDirection(diveDir, dt)
 	drive(diveDir * diveSpeed, false)
 end
 
@@ -567,7 +571,7 @@ table.insert(
 				end
 			end
 		elseif state == "WallRun" then
-			updateWallRun(elapsed, grounded)
+			updateWallRun(dt, elapsed, grounded)
 		elseif state == "WallJump" then
 			updateWallJump(elapsed, grounded)
 		elseif state == "Slide" then

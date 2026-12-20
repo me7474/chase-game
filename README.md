@@ -27,18 +27,30 @@ touching the movement code.
 
 ## Animations
 
-The game uses **R6** characters. Each move has a procedural pose, built in code so there
-are no animation assets to upload: wall run (a run cycle leaning away from the wall),
-wall jump (a tuck with arms flung up), slide (feet first, leaning back), dive (superman),
-and belly slide (when a dive lands). Leaving a slide eases back to standing over the
-get-up time. Running, jumping and falling keep Roblox's default R6 animations.
+The game uses **R6** characters. Animations are built in code, so there are no assets to
+upload. Running, jumping and falling use Roblox's defaults, with two layers on top:
 
-![Pose reference](docs/poses.png)
+1. **Move poses** for wall run, wall jump, slide, dive and belly slide. Every joint is a
+   spring that chases its pose, so poses overshoot a little and settle instead of
+   snapping, and each pose eases in and out over the default animations. The poses react
+   to motion:
+   - The wall run's cadence and lean scale with speed.
+   - The wall jump pops into a tuck, then opens out.
+   - The dive's pitch follows its arc.
+   - Both slides stay low while fast and rise as they slow down. The feet slide rises
+     to a crouch; the belly slide becomes a push-up lunge. So the end of a slide flows
+     into standing up.
+2. **Body feel**, always on. The torso leans into acceleration and corners, and hard
+   landings dip the body and spring back.
 
-- Poses are in `src/shared/MovementPoses.luau`, as joint angles in degrees. The header
-  comment explains which way each axis bends.
-- `src/player/MovementAnimator.client.luau` plays them on every character. It blends
-  them over the default animations and also animates other players.
+The character also turns smoothly to face a slide, dive or wall run instead of snapping.
+
+![Pose keyframes](docs/poses.png)
+
+- Pose shapes and spring settings (`frequency`, `damping`, `blendIn`, `blendOut`) are in
+  `src/shared/MovementPoses.luau`. The header explains the angle conventions.
+- The body-feel numbers (lean strength, landing dip) are the constants at the top of
+  `src/player/MovementAnimator.client.luau`.
 - Other players' states reach you through the `ReplicatedStorage.MovementState`
   RemoteEvent and `src/server/MovementReplication.server.luau`.
 

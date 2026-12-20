@@ -2,16 +2,21 @@
 --[[
 	MovementAnimator (LocalScript in StarterPlayerScripts)
 
-	Plays the procedural poses from Shared.MovementPoses on every R6
-	character in the game, driven by its movement state:
-	  * your own character: the local MoveState / MoveVariant attributes
-	    (instant, no network delay)
-	  * other players: NetMoveState / NetMoveVariant, set by the server relay
+	Animates every R6 character in the game on top of the default Roblox
+	animations, in two layers:
 
-	Poses are written to Motor6D.Transform in PreSimulation, which runs after
-	Roblox's Animator, so they blend on top of the default run/jump/fall
-	animations. Leaving a slide fades out over Config.GetUpTime, which reads
-	as getting back up.
+	1. Move poses (Shared.MovementPoses) for wall run, wall jump, slide, dive
+	   and belly slide. Every joint is a spring chasing the pose's target, so
+	   switching poses overshoots and settles instead of snapping, and the
+	   whole layer eases in/out over the default animations.
+
+	2. A body-feel layer that's always on: the torso leans into acceleration
+	   and turns, and hard landings dip and spring back.
+
+	Your own character is driven by the local MoveState / MoveVariant
+	attributes (instant); other players by NetMoveState / NetMoveVariant from
+	the server relay. Everything is written to Motor6D.Transform in
+	PreSimulation, after Roblox's Animator has run for the frame.
 ]]
 
 local Players = game:GetService("Players")
@@ -24,10 +29,22 @@ local Poses = require(Shared:WaitForChild("MovementPoses"))
 
 local localPlayer = Players.LocalPlayer
 
-local FADE_IN_TIME = 0.08
-local FADE_OUT_TIME = 0.15
--- How quickly joints chase their target pose (higher = snappier).
-local POSE_FOLLOW_RATE = 18
+-- Body-feel layer ---------------------------------------------------------
+-- Torso lean (degrees) per stud/s^2 of acceleration, and its limits.
+local LEAN_PER_ACCEL = 0.12
+local LEAN_MAX_PITCH = 14
+local LEAN_MAX_ROLL = 16
+-- Extra forward lean at full run speed.
+local RUN_LEAN = 6
+local LEAN_FREQUENCY = 3.5
+local LEAN_DAMPING = 0.7
+-- Landings faster than this (studs/s downward) dip the body.
+local LANDING_MIN_SPEED = 25
+local LANDING_FULL_SPEED = 90
+local LANDING_DIP_VELOCITY = 9 -- studs/s of downward kick at full strength
+local LANDING_PITCH_VELOCITY = 160 -- deg/s of forward nod at full strength
+local LANDING_FREQUENCY = 4.5
+local LANDING_DAMPING = 0.45
 
 -- R6 Motor6D name -> pose key.
 local JOINTS: { [string]: string } = {
@@ -39,23 +56,80 @@ local JOINTS: { [string]: string } = {
 	["Right Hip"] = "RightHip",
 }
 
+type Spring = { x: Vector3, v: Vector3 }
+
 type Rig = {
 	character: Model,
 	humanoid: Humanoid,
 	root: BasePart,
 	isLocal: boolean,
 	motors: { [string]: Motor6D },
-	-- Current blended pose per joint, in body space.
-	current: { [string]: CFrame },
-	weight: number,
+
+	-- Pose layer.
+	springs: { [string]: Spring },
+	targets: { [string]: Vector3 },
 	poseKey: string?,
+	poseDef: Poses.PoseDefinition?,
 	poseStart: number,
-	fadeOutTime: number,
+	weight: number,
+
+	-- Body-feel layer.
+	lean: Spring,
+	landing: Spring, -- x = (pitch deg, drop studs, unused)
+	lastVelocity: Vector3,
+	wasGrounded: boolean,
+
+	-- What we wrote to each motor last frame, and what it held before that.
+	-- If the Animator didn't overwrite a joint this frame (R6's default
+	-- animations never touch RootJoint), we start from the stored base
+	-- instead of our own output, so layers don't stack up frame after frame.
+	lastWritten: { [string]: CFrame },
+	lastBase: { [string]: CFrame },
+
 	savedCollision: { [BasePart]: boolean }?,
 	connections: { RBXScriptConnection },
 }
 
 local rigs: { [Model]: Rig } = {}
+
+local function newSpring(): Spring
+	return { x = Vector3.zero, v = Vector3.zero }
+end
+
+-- Damped spring toward `target`. Sub-stepped so it stays stable at low FPS.
+local function stepSpring(spring: Spring, target: Vector3, frequency: number, damping: number, dt: number)
+	local omega = 2 * math.pi * frequency
+	local steps = math.max(1, math.ceil(dt * 240))
+	local h = dt / steps
+	for _ = 1, steps do
+		local accel = (target - spring.x) * (omega * omega) - spring.v * (2 * damping * omega)
+		spring.v += accel * h
+		spring.x += spring.v * h
+	end
+end
+
+local function smoothstep(t: number): number
+	return t * t * (3 - 2 * t)
+end
+
+local function degrees(angles: Vector3): CFrame
+	return CFrame.Angles(math.rad(angles.X), math.rad(angles.Y), math.rad(angles.Z))
+end
+
+-- Convert a body-space joint rotation into the motor's own Transform space
+-- (R6 joint C0s are rotated relative to the body).
+local function toTransform(motor: Motor6D, body: CFrame): CFrame
+	local c0 = motor.C0.Rotation
+	return c0:Inverse() * body * c0
+end
+
+local function flat(vec: Vector3): Vector3
+	return Vector3.new(vec.X, 0, vec.Z)
+end
+
+--------------------------------------------------------------------------------
+-- Rig setup
+--------------------------------------------------------------------------------
 
 local function addMotor(rig: Rig, inst: Instance)
 	if inst:IsA("Motor6D") then
@@ -127,11 +201,18 @@ local function addRig(player: Player, character: Model)
 		root = root,
 		isLocal = player == localPlayer,
 		motors = {},
-		current = {},
-		weight = 0,
+		springs = {},
+		targets = {},
 		poseKey = nil,
+		poseDef = nil,
 		poseStart = 0,
-		fadeOutTime = FADE_OUT_TIME,
+		weight = 0,
+		lean = newSpring(),
+		landing = newSpring(),
+		lastVelocity = Vector3.zero,
+		wasGrounded = true,
+		lastWritten = {},
+		lastBase = {},
 		savedCollision = nil,
 		connections = {},
 	}
@@ -170,6 +251,10 @@ for _, player in Players:GetPlayers() do
 	onPlayer(player)
 end
 
+--------------------------------------------------------------------------------
+-- Per-frame update
+--------------------------------------------------------------------------------
+
 local function poseKeyFor(rig: Rig): (string?, number)
 	local stateAttr = if rig.isLocal then "MoveState" else "NetMoveState"
 	local variantAttr = if rig.isLocal then "MoveVariant" else "NetMoveVariant"
@@ -192,11 +277,94 @@ local function pivotHeight(rig: Rig): number
 	return rig.root.Size.Y / 2 + legHeight + rig.humanoid.HipHeight
 end
 
--- Convert a body-space joint pose into the motor's own Transform space
--- (R6 joint C0s are rotated relative to the body).
-local function toTransform(motor: Motor6D, body: CFrame): CFrame
-	local c0 = motor.C0.Rotation
-	return c0:Inverse() * body * c0
+local function updatePoseLayer(rig: Rig, dt: number, now: number, velocity: Vector3)
+	local key, side = poseKeyFor(rig)
+
+	if key ~= rig.poseKey then
+		rig.poseKey = key
+		if key then
+			rig.poseDef = Poses[key]
+			rig.poseStart = now
+			if rig.weight <= 0 then
+				-- Starting fresh: springs begin from the rest pose.
+				for _, spring in rig.springs do
+					spring.x = Vector3.zero
+					spring.v = Vector3.zero
+				end
+			end
+		end
+		-- With no pose, poseDef stays as the last one so its blendOut and
+		-- spring settings carry the fade-out; targets stay frozen.
+	end
+
+	local def = rig.poseDef
+	if not def then
+		return
+	end
+
+	if key then
+		local speed = flat(velocity).Magnitude
+		local range = math.max(1, Config.SlideStartSpeed - Config.SlideGetUpSpeed)
+		rig.targets = def.evaluate(now - rig.poseStart, {
+			side = side,
+			pivotHeight = pivotHeight(rig),
+			speed = speed,
+			verticalSpeed = velocity.Y,
+			slideAmount = math.clamp((speed - Config.SlideGetUpSpeed) / range, 0, 1),
+		})
+		rig.weight = math.min(1, rig.weight + dt / math.max(def.blendIn, 1e-3))
+	else
+		rig.weight = math.max(0, rig.weight - dt / math.max(def.blendOut, 1e-3))
+	end
+
+	for jointKey in rig.motors do
+		local spring = rig.springs[jointKey]
+		if not spring then
+			spring = newSpring()
+			rig.springs[jointKey] = spring
+		end
+		stepSpring(spring, rig.targets[jointKey] or Vector3.zero, def.frequency, def.damping, dt)
+	end
+	local offset = rig.springs.RootOffset
+	if not offset then
+		offset = newSpring()
+		rig.springs.RootOffset = offset
+	end
+	stepSpring(offset, rig.targets.RootOffset or Vector3.zero, def.frequency, def.damping, dt)
+end
+
+local function updateFeelLayer(rig: Rig, dt: number, velocity: Vector3)
+	local grounded = rig.humanoid.FloorMaterial ~= Enum.Material.Air
+
+	-- Lean into acceleration, in the character's own frame.
+	local accel = flat(velocity - rig.lastVelocity) / math.max(dt, 1e-3)
+	local localAccel = rig.root.CFrame:VectorToObjectSpace(accel)
+	local runFraction = math.clamp(flat(velocity).Magnitude / Config.WalkSpeed, 0, 1)
+	local leanTarget = Vector3.zero
+	if grounded then
+		-- Forward is -Z: speeding up leans forward (negative pitch),
+		-- cornering right leans right (negative roll).
+		leanTarget = Vector3.new(
+			math.clamp(localAccel.Z * LEAN_PER_ACCEL, -LEAN_MAX_PITCH, LEAN_MAX_PITCH) - RUN_LEAN * runFraction,
+			0,
+			math.clamp(-localAccel.X * LEAN_PER_ACCEL, -LEAN_MAX_ROLL, LEAN_MAX_ROLL)
+		)
+	end
+	stepSpring(rig.lean, leanTarget, LEAN_FREQUENCY, LEAN_DAMPING, dt)
+
+	-- Hard landing: kick the landing spring and let it bounce back.
+	if grounded and not rig.wasGrounded and rig.lastVelocity.Y < -LANDING_MIN_SPEED then
+		local strength = math.clamp(
+			(-rig.lastVelocity.Y - LANDING_MIN_SPEED) / (LANDING_FULL_SPEED - LANDING_MIN_SPEED),
+			0.25,
+			1
+		)
+		rig.landing.v += Vector3.new(-LANDING_PITCH_VELOCITY, -LANDING_DIP_VELOCITY, 0) * strength
+	end
+	stepSpring(rig.landing, Vector3.zero, LANDING_FREQUENCY, LANDING_DAMPING, dt)
+
+	rig.wasGrounded = grounded
+	rig.lastVelocity = velocity
 end
 
 local function updateRig(rig: Rig, dt: number, now: number)
@@ -207,55 +375,52 @@ local function updateRig(rig: Rig, dt: number, now: number)
 		return
 	end
 
-	local key, side = poseKeyFor(rig)
-
-	if key ~= rig.poseKey then
-		if key then
-			rig.poseStart = now
-		else
-			-- Leaving a slide on the ground: stand up over the get-up time.
-			local wasSlide = rig.poseKey == "Slide" or rig.poseKey == "BellySlide"
-			local grounded = rig.humanoid.FloorMaterial ~= Enum.Material.Air
-			rig.fadeOutTime = if wasSlide and grounded then Config.GetUpTime else FADE_OUT_TIME
-		end
-		rig.poseKey = key
-	end
-
-	if key then
-		local pose = Poses[key](now - rig.poseStart, {
-			side = side,
-			pivotHeight = pivotHeight(rig),
-		})
-		local follow = 1 - math.exp(-POSE_FOLLOW_RATE * dt)
-		for jointKey in rig.motors do
-			local target = pose[jointKey] or CFrame.identity
-			local current = rig.current[jointKey]
-			if current == nil or rig.weight == 0 then
-				rig.current[jointKey] = target
-			else
-				rig.current[jointKey] = current:Lerp(target, follow)
-			end
-		end
-		rig.weight = math.min(1, rig.weight + dt / FADE_IN_TIME)
-	else
-		rig.weight = math.max(0, rig.weight - dt / math.max(rig.fadeOutTime, 1e-3))
-	end
+	local velocity = rig.root.AssemblyLinearVelocity
+	updatePoseLayer(rig, dt, now, velocity)
+	updateFeelLayer(rig, dt, velocity)
 
 	if rig.isLocal then
 		setPosedCollision(rig, rig.weight > 0)
 	end
 
-	if rig.weight <= 0 then
-		return
-	end
-	-- Ease the blend so fades start and end softly.
-	local w = rig.weight * rig.weight * (3 - 2 * rig.weight)
+	local w = smoothstep(rig.weight)
+
 	for jointKey, motor in rig.motors do
-		local body = rig.current[jointKey]
-		if body then
-			local posed = toTransform(motor, body)
-			motor.Transform = if w >= 1 then posed else motor.Transform:Lerp(posed, w)
+		local current = motor.Transform
+		local base = if current == rig.lastWritten[jointKey] then rig.lastBase[jointKey] or current else current
+		rig.lastBase[jointKey] = base
+		local transform = base
+
+		-- Layer 1: pose, blended over the default animation.
+		if w > 0 then
+			local spring = rig.springs[jointKey]
+			if spring then
+				local body = degrees(spring.x)
+				if jointKey == "Root" then
+					local offset = rig.springs.RootOffset
+					if offset then
+						body = CFrame.new(offset.x) * body
+					end
+				end
+				local posed = toTransform(motor, body)
+				transform = if w >= 1 then posed else transform:Lerp(posed, w)
+			end
 		end
+
+		-- Layer 2: body feel, added on top. Lean fades out while posed.
+		if jointKey == "Root" then
+			local lean = rig.lean.x * (1 - w)
+			local land = rig.landing.x
+			local feel = CFrame.new(0, land.Y, 0) * degrees(Vector3.new(lean.X + land.X, 0, lean.Z))
+			transform = toTransform(motor, feel) * transform
+		elseif jointKey == "Neck" then
+			-- Keep the head roughly level against the lean.
+			local lean = rig.lean.x * (1 - w)
+			transform = toTransform(motor, degrees(Vector3.new(-lean.X * 0.5, 0, -lean.Z * 0.5))) * transform
+		end
+
+		motor.Transform = transform
+		rig.lastWritten[jointKey] = transform
 	end
 end
 

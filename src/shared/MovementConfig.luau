@@ -77,6 +77,11 @@ local MovementConfig = {
 	-- When a dive lands, roll straight into a slide that keeps the dive's speed.
 	DiveLandIntoSlide = true,
 
+	-- Facing -----------------------------------------------------------------
+	-- How fast the character turns to face its slide / dive / wall-run
+	-- direction (higher = snappier; ~14 turns most of the way in 0.15 s).
+	FacingTurnRate = 14,
+
 	-- Internals --------------------------------------------------------------
 	-- Acceleration (studs/s^2) the velocity mover is allowed to apply.
 	-- Higher = snappier, lower = floatier.
