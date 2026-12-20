@@ -1,0 +1,4 @@
+# Toolchain manager config (https://github.com/LPGhatguy/aftman). Same pins as rokit.toml..
+# Run `aftman install` in this folder to get the pinned Rojo version.
+[tools]
+rojo = "rojo-rbx/rojo@7.8.1"

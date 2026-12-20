@@ -1,0 +1,4 @@
+# Toolchain manager config (https://github.com/rojo-rbx/rokit).
+# Run `rokit install` in this folder to get the pinned Rojo version.
+[tools]
+rojo = "rojo-rbx/rojo@7.8.1"

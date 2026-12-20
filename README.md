@@ -36,10 +36,25 @@ src/server/TestCourse.server.luau               -> ServerScriptService.Server.Te
 only reach with a wall jump, a gap you need a dive to clear, a slide lane).
 Delete it when you have a real map.
 
-## Getting it into Studio
+## Getting it into Studio (Rojo)
 
-**With Rojo:** install [Rojo](https://rojo.space), run `rojo serve` in this folder, and
-connect from the Rojo Studio plugin.
+The project file is `default.project.json`, pinned to **Rojo 7.8.1**.
+
+1. **Install Rojo** (once). Pick one:
+   - [Rokit](https://github.com/rojo-rbx/rokit) (recommended): run `rokit install` in this folder.
+   - [Aftman](https://github.com/LPGhatguy/aftman): run `aftman install` in this folder.
+   - Or download Rojo 7.8.1 from the [releases page](https://github.com/rojo-rbx/rojo/releases/tag/v7.8.1) and put it on your PATH.
+   - Or use the VS Code "Rojo" extension, which installs and starts it for you.
+2. **Install the Studio plugin** (once): run `rojo plugin install`, or get "Rojo" from the
+   Creator Store. Restart Studio afterwards.
+3. **Serve:** in this folder, run `rojo serve`. It listens on `localhost:34872`.
+4. **Connect:** open a place in Studio (the Baseplate template is fine), open the Rojo
+   plugin from the Plugins tab, and click **Connect**. The scripts appear in
+   ReplicatedStorage, ServerScriptService and StarterCharacterScripts.
+5. Press **Play**. Edits you save in `src/` sync into Studio live.
+
+To get a place file without a live sync, run `rojo build -o chase-game.rbxlx` and open
+the result in Studio.
 
 **Without Rojo:** recreate the three scripts by hand in the places listed above
 (make a Folder named `Shared` in ReplicatedStorage for the config) and paste in the
