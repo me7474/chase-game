@@ -8,6 +8,8 @@
 	  * Press jump during the wall run -> one wall jump (2/3 the height of a
 	    normal jump) that kicks you away from the wall.
 	  * E on the ground -> slide. E in the air -> dive (lands into a slide).
+	    Both start fast and bleed speed; once slow enough you get back up and
+	    walk speed ramps back to full.
 
 	The character is client-owned, so driving it locally replicates to the
 	server automatically. All forced movement goes through a single
@@ -181,11 +183,14 @@ local lastWallRunEnd = -math.huge
 
 -- Slide / dive data.
 local slideDir = Vector3.zero
-local slideStartSpeed = 0
-local slideDuration = Config.SlideDuration
+local slideSpeed = 0
 local lastSlideEnd = -math.huge
 local diveDir = Vector3.zero
 local diveSpeed = 0
+
+-- Get-up walk speed ramp after a slide.
+local getUpFromSpeed = Config.WalkSpeed
+local getUpStart = -math.huge
 
 local cameraOffsetY = 0
 
@@ -311,27 +316,73 @@ local function updateWallJump(elapsed: number, grounded: boolean)
 end
 
 --------------------------------------------------------------------------------
+-- Momentum helpers
+--------------------------------------------------------------------------------
+
+-- Bleed speed: constant friction plus drag proportional to speed.
+local function decelerate(speed: number, friction: number, drag: number, dt: number): number
+	return math.max(0, speed - (friction + drag * speed) * dt)
+end
+
+-- If something (a wall, a prop) stopped us, don't keep pushing at the old
+-- speed. Skipped for the first moments of a move, while the mover is still
+-- getting up to speed.
+local function clampToActualSpeed(speed: number, elapsed: number): number
+	if elapsed < 0.1 then
+		return speed
+	end
+	return math.min(speed, flat(root.AssemblyLinearVelocity).Magnitude + 4)
+end
+
+local function startGetUp(fromSpeed: number)
+	getUpFromSpeed = math.clamp(fromSpeed, 0, Config.WalkSpeed)
+	getUpStart = os.clock()
+end
+
+local function updateWalkSpeed()
+	local t = if Config.GetUpTime > 0 then (os.clock() - getUpStart) / Config.GetUpTime else 1
+	if t >= 1 then
+		humanoid.WalkSpeed = Config.WalkSpeed
+	else
+		humanoid.WalkSpeed = lerp(getUpFromSpeed, Config.WalkSpeed, t)
+	end
+end
+
+--------------------------------------------------------------------------------
 -- Slide
 --------------------------------------------------------------------------------
 
-local function startSlide(direction: Vector3, startSpeed: number, duration: number)
+local function startSlide(direction: Vector3, startSpeed: number)
 	slideDir = direction
-	slideStartSpeed = startSpeed
-	slideDuration = duration
+	slideSpeed = startSpeed
 	setState("Slide")
 	faceDirection(slideDir)
-	drive(slideDir * slideStartSpeed, false)
+	drive(slideDir * slideSpeed, false)
 end
 
-local function endSlide()
+-- `getUp`: ramp walk speed back up from the slide speed. Not wanted when the
+-- slide ends by jumping or running off a ledge.
+local function endSlide(getUp: boolean)
 	lastSlideEnd = os.clock()
+	if getUp then
+		startGetUp(slideSpeed)
+	end
 	setState("Default")
 end
 
 local function updateSlide(dt: number, elapsed: number, grounded: boolean)
-	-- Slid off a ledge, or slide finished.
-	if not grounded or elapsed >= slideDuration then
-		endSlide()
+	-- Slid off a ledge.
+	if not grounded then
+		endSlide(false)
+		return
+	end
+
+	slideSpeed = decelerate(slideSpeed, Config.SlideFriction, Config.SlideDrag, dt)
+	slideSpeed = clampToActualSpeed(slideSpeed, elapsed)
+
+	-- Slowed down enough: get back up.
+	if slideSpeed <= Config.SlideGetUpSpeed then
+		endSlide(true)
 		return
 	end
 
@@ -342,13 +393,8 @@ local function updateSlide(dt: number, elapsed: number, grounded: boolean)
 		slideDir = safeUnit(bent, slideDir)
 	end
 
-	-- Ease out from the burst speed down to run speed.
-	local alpha = elapsed / slideDuration
-	local eased = 1 - (1 - alpha) * (1 - alpha)
-	local speed = lerp(slideStartSpeed, Config.SlideEndSpeed, eased)
-
 	faceDirection(slideDir)
-	drive(slideDir * speed, false)
+	drive(slideDir * slideSpeed, false)
 end
 
 --------------------------------------------------------------------------------
@@ -358,7 +404,7 @@ end
 local function startDive()
 	diveUsed = true
 	diveDir = inputDirection()
-	diveSpeed = math.max(Config.DiveSpeed, flat(root.AssemblyLinearVelocity).Magnitude)
+	diveSpeed = math.max(Config.DiveStartSpeed, flat(root.AssemblyLinearVelocity).Magnitude)
 
 	setState("Dive")
 	faceDirection(diveDir)
@@ -368,11 +414,16 @@ local function startDive()
 	root.AssemblyLinearVelocity = Vector3.new(v.X, Config.DiveUpVelocity, v.Z)
 end
 
-local function updateDive(grounded: boolean)
+local function updateDive(dt: number, elapsed: number, grounded: boolean)
+	diveSpeed = decelerate(diveSpeed, Config.DiveFriction, Config.DiveDrag, dt)
+	diveSpeed = clampToActualSpeed(diveSpeed, elapsed)
+
 	if grounded then
-		if Config.DiveLandIntoSlide then
-			startSlide(diveDir, diveSpeed, Config.DiveLandSlideDuration)
+		if Config.DiveLandIntoSlide and diveSpeed > Config.SlideGetUpSpeed then
+			-- Keep the dive's momentum into the slide.
+			startSlide(diveDir, diveSpeed)
 		else
+			startGetUp(diveSpeed)
 			setState("Default")
 		end
 		return
@@ -401,7 +452,7 @@ local function onSlideDivePressed()
 
 	if isGrounded() then
 		if state == "Default" and os.clock() - lastSlideEnd >= Config.SlideCooldown then
-			startSlide(inputDirection(), math.max(Config.SlideSpeed, flat(root.AssemblyLinearVelocity).Magnitude), Config.SlideDuration)
+			startSlide(inputDirection(), math.max(Config.SlideStartSpeed, flat(root.AssemblyLinearVelocity).Magnitude))
 		end
 	elseif not diveUsed and (state == "Default" or state == "WallRun" or state == "WallJump") then
 		startDive()
@@ -459,7 +510,7 @@ table.insert(
 			jumpedThisAir = true
 			-- Jumping out of a slide cancels it.
 			if state == "Slide" then
-				endSlide()
+				endSlide(false)
 			end
 		elseif
 			newState == Enum.HumanoidStateType.Landed
@@ -500,8 +551,10 @@ table.insert(
 		elseif state == "Slide" then
 			updateSlide(dt, elapsed, grounded)
 		elseif state == "Dive" then
-			updateDive(grounded)
+			updateDive(dt, elapsed, grounded)
 		end
+
+		updateWalkSpeed()
 
 		-- Lower the camera while sliding.
 		local targetOffset = if state == "Slide" then -Config.SlideCameraDrop else 0

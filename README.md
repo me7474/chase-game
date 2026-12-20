@@ -12,9 +12,9 @@ This repo currently holds the **movement prototype**.
 | WASD / stick | anywhere | Run at 20 studs/s |
 | Space / A | ground | Normal jump |
 | (automatic) | in the air after a jump, near a wall, while moving | Short wall run along the wall (~0.45 s) |
-| Space / A | during the wall run (or 0.1 s after it ends) | Wall jump: kicks you away from the wall at 2/3 the height of a normal jump. Once per airtime. |
-| E / X (gamepad) / on-screen button (mobile) | ground | Slide: burst to 34 studs/s that eases back to 20. Jump to cancel. |
-| E / X | air | Dive: forward lunge with a small upward pop, rolls into a slide on landing. Once per airtime. |
+| Space / A | during the wall run (or 0.1 s after it ends) | Wall jump: kicks you away from the wall at 0.8x the height of a normal jump. Once per airtime. |
+| E / X (gamepad) / on-screen button (mobile) | ground | Slide: burst to 40 studs/s that bleeds speed (friction + drag); below 8 studs/s you get back up and walk speed ramps back to 20 over 0.3 s. Jump to cancel. |
+| E / X | air | Dive: 44 studs/s lunge with a small upward pop that slows in the air, then rolls into a slide that keeps its speed. Once per airtime. |
 
 Wall run, wall jump and dive all reset when you land.
 

@@ -34,9 +34,9 @@ local MovementConfig = {
 	-- Wall jump --------------------------------------------------------------
 	-- Height of the wall jump relative to a normal jump. Height scales with
 	-- velocity squared, so the launch velocity is sqrt(ratio) of a normal jump.
-	WallJumpHeightRatio = 2 / 3,
+	WallJumpHeightRatio = 0.8,
 	-- Horizontal kick away from the wall.
-	WallJumpPushOff = 26,
+	WallJumpPushOff = 16,
 	-- How much of the wall-run speed is kept along the wall when jumping off.
 	WallJumpAlongCarry = 0.6,
 	-- Briefly override air control after a wall jump so the push-off isn't
@@ -47,9 +47,14 @@ local MovementConfig = {
 	WallJumpGraceTime = 0.1,
 
 	-- Slide (E on the ground) -----------------------------------------------
-	SlideSpeed = 34,
-	SlideEndSpeed = 20,
-	SlideDuration = 0.7,
+	-- Slides and dives lose speed every frame by:
+	--   Friction        (a constant, studs/s per second)
+	-- + Drag * speed    (so you bleed speed fastest right at the start)
+	-- and you get back up once you drop below SlideGetUpSpeed.
+	SlideStartSpeed = 40, -- minimum burst; faster incoming speed is kept
+	SlideFriction = 20,
+	SlideDrag = 1.5,
+	SlideGetUpSpeed = 8,
 	SlideCooldown = 0.35,
 	-- How quickly the slide direction bends toward your movement input
 	-- (0 = no steering).
@@ -57,13 +62,20 @@ local MovementConfig = {
 	-- Camera drops by this much while sliding, to sell the "low" feel.
 	SlideCameraDrop = 1.5,
 
+	-- Getting back up --------------------------------------------------------
+	-- After a slide ends, walk speed ramps from your slide speed back up to
+	-- WalkSpeed over this long, instead of snapping straight to full speed.
+	GetUpTime = 0.3,
+
 	-- Dive (E in the air) ----------------------------------------------------
-	DiveSpeed = 36,
+	DiveStartSpeed = 44, -- minimum burst; faster incoming speed is kept
+	-- Air slowdown during the dive (same model as the slide, but gentler).
+	DiveFriction = 8,
+	DiveDrag = 0.6,
 	-- Little upward pop when you start the dive.
 	DiveUpVelocity = 14,
-	-- When a dive lands, roll straight into a slide (keeps momentum).
+	-- When a dive lands, roll straight into a slide that keeps the dive's speed.
 	DiveLandIntoSlide = true,
-	DiveLandSlideDuration = 0.4,
 
 	-- Internals --------------------------------------------------------------
 	-- Acceleration (studs/s^2) the velocity mover is allowed to apply.
