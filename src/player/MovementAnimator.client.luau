@@ -34,8 +34,9 @@ local localPlayer = Players.LocalPlayer
 -- Only forward/back: rolling into turns looked wrong, so there is none.
 local LEAN_PER_ACCEL = 0.06
 local LEAN_MAX_PITCH = 8
--- Extra forward lean at full run speed.
+-- Extra forward lean at full run speed, and more on top at slide speed.
 local RUN_LEAN = 5
+local OVERSPEED_LEAN = 6
 local LEAN_FREQUENCY = 3.5
 local LEAN_DAMPING = 0.7
 -- Landings faster than this (studs/s downward) dip the body.
@@ -72,6 +73,9 @@ type Rig = {
 	poseDef: Poses.PoseDefinition?,
 	poseStart: number,
 	weight: number,
+	-- Extra multiplier on the pose weight. Your own wall run follows the
+	-- controller's WallAmount, so it eases in and out with wall contact.
+	scale: number,
 
 	-- Body-feel layer.
 	lean: Spring,
@@ -207,6 +211,7 @@ local function addRig(player: Player, character: Model)
 		poseDef = nil,
 		poseStart = 0,
 		weight = 0,
+		scale = 1,
 		lean = newSpring(),
 		landing = newSpring(),
 		lastVelocity = Vector3.zero,
@@ -291,6 +296,9 @@ local function updatePoseLayer(rig: Rig, dt: number, now: number, velocity: Vect
 					spring.x = Vector3.zero
 					spring.v = Vector3.zero
 				end
+				-- Own wall runs ease in with wall contact; everything else
+				-- uses its blendIn.
+				rig.scale = if key == "WallRun" and rig.isLocal then 0 else 1
 			end
 		end
 		-- With no pose, poseDef stays as the last one so its blendOut and
@@ -339,12 +347,18 @@ local function updateFeelLayer(rig: Rig, dt: number, velocity: Vector3)
 	-- Lean into acceleration, in the character's own frame.
 	local accel = flat(velocity - rig.lastVelocity) / math.max(dt, 1e-3)
 	local localAccel = rig.root.CFrame:VectorToObjectSpace(accel)
-	local runFraction = math.clamp(flat(velocity).Magnitude / Config.WalkSpeed, 0, 1)
+	local horizontalSpeed = flat(velocity).Magnitude
+	local runFraction = math.clamp(horizontalSpeed / Config.WalkSpeed, 0, 1)
+	local overspeedFraction = math.clamp(
+		(horizontalSpeed - Config.WalkSpeed) / math.max(1, Config.SlideStartSpeed - Config.WalkSpeed),
+		0,
+		1
+	)
 	local leanTarget = Vector3.zero
 	if grounded then
 		-- Forward is -Z: speeding up leans forward (negative pitch).
 		leanTarget = Vector3.new(
-			math.clamp(localAccel.Z * LEAN_PER_ACCEL, -LEAN_MAX_PITCH, LEAN_MAX_PITCH) - RUN_LEAN * runFraction,
+			math.clamp(localAccel.Z * LEAN_PER_ACCEL, -LEAN_MAX_PITCH, LEAN_MAX_PITCH) - RUN_LEAN * runFraction - OVERSPEED_LEAN * overspeedFraction,
 			0,
 			0
 		)
@@ -382,7 +396,19 @@ local function updateRig(rig: Rig, dt: number, now: number)
 		setPosedCollision(rig, rig.weight > 0)
 	end
 
-	local w = smoothstep(rig.weight)
+	-- Wall run strength follows wall contact (own character only; other
+	-- players don't send it). With no pose, keep the last scale for the fade.
+	local scaleTarget: number? = nil
+	if rig.poseKey == "WallRun" and rig.isLocal then
+		local amount = rig.character:GetAttribute("WallAmount")
+		scaleTarget = if typeof(amount) == "number" then math.clamp((amount - 0.1) / 0.5, 0, 1) else 1
+	elseif rig.poseKey then
+		scaleTarget = 1
+	end
+	if scaleTarget then
+		rig.scale += (scaleTarget - rig.scale) * (1 - math.exp(-12 * dt))
+	end
+	local w = smoothstep(rig.weight) * rig.scale
 
 	for jointKey, motor in rig.motors do
 		local current = motor.Transform

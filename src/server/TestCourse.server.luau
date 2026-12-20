@@ -48,4 +48,23 @@ part("GapEnd", Vector3.new(14, 6, 14), CFrame.new(ORIGIN + Vector3.new(30, 3, -1
 -- 4) Open runway for slides.
 part("SlideLane", Vector3.new(10, 0.2, 60), CFrame.new(ORIGIN + Vector3.new(55, 0.1, 0)), Color3.fromRGB(200, 200, 210))
 
+-- 5) Ramp: slide down it to build speed (slides speed up downhill), then
+--    carry that momentum with a jump or dive.
+local ramp = Instance.new("WedgePart")
+ramp.Name = "SlideRamp"
+ramp.Anchored = true
+ramp.Size = Vector3.new(12, 12, 40)
+-- A wedge's tall side is its back (+Z), against RampTop; the low end
+-- (-Z) meets the slide lane.
+ramp.CFrame = CFrame.new(ORIGIN + Vector3.new(55, 6, 50))
+ramp.Color = PLATFORM
+ramp.Material = Enum.Material.SmoothPlastic
+ramp.Parent = course
+part("RampTop", Vector3.new(12, 12, 10), CFrame.new(ORIGIN + Vector3.new(55, 6, 75)), WALL)
+
+-- 6) Chimney: two facing walls. Jump in, wall jump off one, then the other.
+--    Each wall works once per airtime.
+part("ChimneyLeft", Vector3.new(2, 30, 16), CFrame.new(ORIGIN + Vector3.new(-60, 15, -20)), WALL)
+part("ChimneyRight", Vector3.new(2, 30, 16), CFrame.new(ORIGIN + Vector3.new(-50, 15, -20)), WALL)
+
 course.Parent = workspace

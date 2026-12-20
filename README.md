@@ -7,23 +7,44 @@ This repo currently holds the **movement prototype**.
 
 ## Movement
 
+Movement is one continuous model rather than separate modes. Your horizontal motion is a
+**speed** and a **direction**, tracked separately:
+
+- **Running:** you reach 20 studs/s in about 0.12 s and stop in about 0.1 s. Your direction
+  follows the stick quickly; asking for a big change (more than 120°) plants your feet,
+  brakes and goes the new way, so a full 180° juke takes about 0.23 s.
+- **Momentum:** anything above 20 studs/s is overspeed. It comes from slides, dives and
+  slopes, carries through jumps, and drains slowly. Gentle curves keep it; hard cuts burn
+  it. You can always juke, but it costs your speed.
+
 | Input | Where | What happens |
 |---|---|---|
-| WASD / stick | anywhere | Run at 20 studs/s |
-| Space / A | ground | Normal jump |
-| (automatic) | in the air after a jump, near a wall, while moving | Short wall run along the wall (~0.45 s) |
-| Space / A | during the wall run (or 0.1 s after it ends) | Wall jump: kicks you away from the wall at 0.8x the height of a normal jump. Once per airtime. |
-| E / X (gamepad) / on-screen button (mobile) | ground | Slide: burst to 44 studs/s (or your current speed if faster) that bleeds speed (friction + drag), carrying ~20 studs; below 14 studs/s you pop back up and walk speed ramps back to 20 over 0.15 s. Jump to cancel. |
-| E / X | air | Dive: 44 studs/s lunge with a small upward pop that slows in the air, then rolls into a slide that keeps its speed. Once per airtime. |
+| WASD / stick | anywhere | Run (see above). In the air you steer more slowly and keep your speed. |
+| Space / A | ground | Normal jump. Jumping out of a slide keeps the slide's speed. |
+| (automatic) | in the air after a jump, near a wall | Wall contact. The closer you are and the faster you move along the wall, the more it holds you up and keeps you on it. Steer away or slow down and you peel off. Each wall holds you for up to 0.8 s. |
+| Space / A | in the air, near a wall | Wall jump: kicks you away at 0.8x a normal jump's height, keeping most of your speed along the wall. Each wall works once per airtime, so two facing walls let you climb. |
+| E / X (gamepad) / on-screen button (mobile) | ground | Slide: speed jumps to at least 44 studs/s (only once every 1.2 s), then friction and drag slow it. Slopes speed it up or slow it down. Ends below 14 studs/s. |
+| E / X | air | Dive: a burst to at least 40 studs/s (or +6 on top of your speed) toward the stick, with a small hop. Lands into a belly slide that keeps its speed. Once per airtime. |
+| Hold E | landing | Land straight into a slide and keep your speed. |
 
-Wall run, wall jump and dive all reset when you land.
+All tuning numbers are in `src/shared/MovementConfig.luau`, with notes on what each one does.
 
-All tuning numbers are in `src/shared/MovementConfig.luau`.
+The controller writes its state to character attributes that sound or tag logic can read:
+- `MoveState`: `Default`, `WallRun`, `WallJump`, `Slide` or `Dive`.
+- `MoveVariant`: `Left`/`Right`/`Cling` for wall moves, `Feet`/`Belly` for slides.
+- `WallAmount`: wall contact strength, from 0 to 1.
 
-The controller writes the current state to the character attributes `MoveState`
-(`Default`, `WallRun`, `WallJump`, `Slide`, `Dive`) and `MoveVariant` (`Left`/`Right`/`Cling`
-for wall moves, `Feet`/`Belly` for slides), so sound or tag logic can read it without
-touching the movement code.
+## Camera and effects
+
+- The field of view widens as you go faster than run speed.
+- The camera tilts slightly during wall runs.
+- Hard landings dip the camera and spring it back.
+- A speed trail shows above run speed, dust kicks up while sliding and on hard landings,
+  and the wall scuffs while you wall run.
+
+These use only built-in textures, so there's nothing to upload. The numbers are constants
+at the top of `src/player/MovementCamera.client.luau` and
+`src/player/MovementEffects.client.luau`.
 
 ## Animations
 
@@ -34,13 +55,14 @@ upload. Running, jumping and falling use Roblox's defaults, with two layers on t
    spring that chases its pose, so poses overshoot a little and settle instead of
    snapping, and each pose eases in and out over the default animations. The poses react
    to motion:
-   - The wall run's cadence and lean scale with speed.
+   - The wall run's cadence and lean scale with speed, and on your own character its
+     strength follows how hard the wall is holding you.
    - The wall jump pops into a tuck, then opens out.
    - The dive's pitch follows its arc.
    - Both slides stay low until the very end, then pop up quickly (the belly slide
      through a short lunge).
 2. **Body feel**, always on. The torso leans slightly forward when running and speeding
-   up, and hard landings dip the body and spring back.
+   up, a bit more above run speed, and hard landings dip the body and spring back.
 
 The character also turns smoothly to face a slide, dive or wall run instead of snapping.
 
@@ -61,12 +83,15 @@ src/shared/MovementPoses.luau                   -> ReplicatedStorage.Shared.Move
 (project file)                                  -> ReplicatedStorage.MovementState (RemoteEvent)
 src/character/MovementController.client.luau    -> StarterPlayer.StarterCharacterScripts.MovementController (LocalScript)
 src/player/MovementAnimator.client.luau         -> StarterPlayer.StarterPlayerScripts.MovementAnimator (LocalScript)
+src/player/MovementCamera.client.luau           -> StarterPlayer.StarterPlayerScripts.MovementCamera (LocalScript)
+src/player/MovementEffects.client.luau          -> StarterPlayer.StarterPlayerScripts.MovementEffects (LocalScript)
 src/server/MovementReplication.server.luau      -> ServerScriptService.Server.MovementReplication (Script)
 src/server/TestCourse.server.luau               -> ServerScriptService.Server.TestCourse (Script)
 ```
 
-`TestCourse` builds a small sandbox (a long wall to wall-run on, a platform you can
-only reach with a wall jump, a gap you need a dive to clear, a slide lane).
+`TestCourse` builds a small sandbox: a long wall to wall-run on, a platform you can
+only reach with a wall jump, a gap you need a dive to clear, a slide lane, a ramp to
+slide down, and two facing walls to climb between.
 Delete it when you have a real map.
 
 ## Getting it into Studio (Rojo)

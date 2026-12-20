@@ -1,91 +1,132 @@
 --[[
 	MovementConfig
-	All of the tuning numbers for the movement prototype live here so you can
-	tweak feel without touching the controller logic.
+	All of the tuning numbers for movement live here so you can tweak feel
+	without touching the controller logic.
 
-	Speeds are in studs/second, times are in seconds.
+	Speeds are in studs/second, accelerations in studs/second^2, times in
+	seconds, angles in degrees unless noted.
+
+	How the model works, in one paragraph:
+	Horizontal motion is a SPEED and a DIRECTION, tracked separately. Steering
+	turns the direction at a limited rate; speed rises toward WalkSpeed while
+	you hold a direction. Anything above WalkSpeed is "overspeed" (from slides,
+	dives, downhill) and drains slowly, so it carries through jumps. Turning
+	hard burns overspeed, so juking is always possible but costs your momentum.
 ]]
 
 local MovementConfig = {
-	-- Base running ----------------------------------------------------------
+	-- Running -----------------------------------------------------------------
 	WalkSpeed = 20,
+	-- Time to reach WalkSpeed from standing, and to stop with no input.
+	GroundAccelTime = 0.12,
+	GroundDecelTime = 0.1,
+	-- How fast your direction follows the stick on the ground (degrees/s).
+	GroundTurnRate = 800,
+	-- Asking for a direction more than this far from where you're going
+	-- plants your feet and brakes (then you go the new way), instead of
+	-- arcing around. This is what makes cuts and jukes crisp.
+	ReverseAngle = 120,
 
-	-- Wall run ---------------------------------------------------------------
-	-- Only start a wall run if the player actually jumped (walking off a ledge
-	-- next to a wall won't trigger it).
-	WallRunRequiresJump = true,
-	-- How far from the center of the HumanoidRootPart we look for a wall.
-	-- The root part is 2 studs wide, so 3 means "within ~2 studs of your side".
-	WallDetectDistance = 3,
-	-- Surfaces steeper than this count as walls (0 = perfectly vertical).
-	WallMaxNormalY = 0.3,
-	-- How long the "run along the wall" lasts.
-	WallRunDuration = 0.45,
-	-- Speed along the wall is your incoming speed, clamped to this range.
-	WallRunMinSpeed = 14,
-	WallRunMaxSpeed = 28,
-	-- Vertical velocity during the wall run: starts slightly rising, ends
-	-- slightly falling, so it reads as a short arc along the wall.
-	WallRunStartUpVelocity = 6,
-	WallRunEndUpVelocity = -8,
-	-- Small push into the wall so you don't drift off it.
-	WallRunStickVelocity = 1.5,
+	-- Momentum ------------------------------------------------------------------
+	-- Overspeed (speed above WalkSpeed) drains at these rates.
+	GroundOverspeedDecay = 10,
+	AirOverspeedDecay = 3,
+	-- Turning faster than this (degrees/s) burns overspeed: gentle curves
+	-- keep it, hard cuts lose it.
+	CutTurnRate = 170,
+	-- Fraction of overspeed lost per radian turned beyond CutTurnRate.
+	CutPenalty = 1.5,
+	-- Hard cap on horizontal speed.
+	MaxSpeed = 60,
 
-	-- Wall jump --------------------------------------------------------------
-	-- Height of the wall jump relative to a normal jump. Height scales with
-	-- velocity squared, so the launch velocity is sqrt(ratio) of a normal jump.
-	WallJumpHeightRatio = 0.8,
-	-- Horizontal kick away from the wall.
-	WallJumpPushOff = 16,
-	-- How much of the wall-run speed is kept along the wall when jumping off.
-	WallJumpAlongCarry = 0.6,
-	-- Briefly override air control after a wall jump so the push-off isn't
-	-- instantly cancelled by the player holding toward the wall.
-	WallJumpControlLockTime = 0.2,
-	-- Grace window after a wall run ends (you slid off the end of the wall)
-	-- where a jump press still counts as a wall jump.
-	WallJumpGraceTime = 0.1,
+	-- Air -------------------------------------------------------------------------
+	-- Acceleration toward WalkSpeed while airborne and holding a direction
+	-- (also the braking rate when you pull back).
+	AirAccel = 60,
+	AirTurnRate = 290,
 
-	-- Slide (E on the ground) -----------------------------------------------
-	-- Slides and dives lose speed every frame by:
-	--   Friction        (a constant, studs/s per second)
-	-- + Drag * speed    (so you bleed speed fastest right at the start)
-	-- and you get back up once you drop below SlideGetUpSpeed.
-	SlideStartSpeed = 44, -- minimum burst; faster incoming speed is kept
+	-- Slide (E on the ground) -------------------------------------------------
+	-- A slide sets your speed to at least SlideStartSpeed. That boost only
+	-- applies once per SlideBoostCooldown, so slide-hopping keeps speed but
+	-- can't farm it.
+	SlideStartSpeed = 44,
+	SlideBoostCooldown = 1.2,
+	-- Minimum time between slides.
+	SlideCooldown = 0.35,
+	-- Speed loss per second: SlideFriction + SlideDrag * speed.
 	SlideFriction = 14,
 	SlideDrag = 1.0,
+	-- The slide ends when you drop below this. You then accelerate back up
+	-- to WalkSpeed like normal running.
 	SlideGetUpSpeed = 14,
-	SlideCooldown = 0.35,
-	-- How quickly the slide direction bends toward your movement input
-	-- (0 = no steering).
-	SlideSteerRate = 2.5,
-	-- Camera drops by this much while sliding, to sell the "low" feel.
+	SlideTurnRate = 145,
+	-- How strongly slopes speed up / slow down a slide (1 = full gravity).
+	SlideSlopeAccel = 1.0,
+	-- Camera drops by this much while sliding.
 	SlideCameraDrop = 1.5,
+	-- Holding E as you land turns the landing into a slide.
+	SlideOnLandWhenHeld = true,
 
-	-- Getting back up --------------------------------------------------------
-	-- After a slide ends, walk speed ramps from your slide speed back up to
-	-- WalkSpeed over this long, instead of snapping straight to full speed.
-	GetUpTime = 0.15,
-
-	-- Dive (E in the air) ----------------------------------------------------
-	DiveStartSpeed = 44, -- minimum burst; faster incoming speed is kept
-	-- Air slowdown during the dive (same model as the slide, but gentler).
-	DiveFriction = 8,
-	DiveDrag = 0.6,
-	-- Little upward pop when you start the dive.
+	-- Dive (E in the air) --------------------------------------------------------
+	-- Dive speed is the larger of DiveStartSpeed and your speed + DiveBoost.
+	DiveStartSpeed = 40,
+	DiveBoost = 6,
 	DiveUpVelocity = 14,
-	-- When a dive lands, roll straight into a slide that keeps the dive's speed.
+	DiveTurnRate = 85,
+	-- Dive speed drains at this rate (down to WalkSpeed).
+	DiveDecay = 10,
+	-- Landing a dive rolls into a belly slide that keeps the dive's speed.
 	DiveLandIntoSlide = true,
 
-	-- Facing -----------------------------------------------------------------
-	-- How fast the character turns to face its slide / dive / wall-run
-	-- direction (higher = snappier; ~14 turns most of the way in 0.15 s).
-	FacingTurnRate = 14,
+	-- Walls ---------------------------------------------------------------------
+	-- There's no wall "state": in the air, being near a wall gives you a
+	-- contact strength (0-1) from how close you are, how fast you're moving
+	-- along it, and whether you're steering away. Strength cancels gravity
+	-- and holds you to the wall; steering away or slowing down lets go.
+	WallRequiresJump = true, -- walking off a ledge next to a wall does nothing
+	WallDetectDistance = 3, -- from the root's center (the root is 2 wide)
+	WallFullDistance = 1.6, -- full strength at or closer than this
+	WallMaxNormalY = 0.3, -- steeper surfaces than this count as walls
+	-- Speed along the wall needed to start getting strength / for full strength.
+	WallMinAlongSpeed = 6,
+	WallFullAlongSpeed = 14,
+	-- Input pointing away from the wall (dot product, 0-1) between these
+	-- values fades strength out; past the second you let go entirely.
+	WallReleaseStart = 0.1,
+	WallReleaseInput = 0.5,
+	-- Each wall gives this much run time once it starts holding you;
+	-- strength fades out over it.
+	WallRunTime = 0.8,
+	-- Share of gravity cancelled at full strength. Only applies once you're
+	-- rising slower than WallMaxRiseSpeed, so walls never add jump height.
+	WallGravityCancel = 0.9,
+	WallMaxRiseSpeed = 6,
+	-- How quickly falling speed is damped at full strength.
+	WallFallDamping = 10,
+	-- Pull toward the wall at full strength, to keep you on it.
+	WallStick = 12,
 
-	-- Internals --------------------------------------------------------------
-	-- Acceleration (studs/s^2) the velocity mover is allowed to apply.
-	-- Higher = snappier, lower = floatier.
-	MoverAcceleration = 2000,
+	-- Wall jump -----------------------------------------------------------------
+	-- Jump while near a wall (in the air). Each wall works once per airtime,
+	-- so two facing walls let you climb by bouncing between them.
+	WallJumpHeightRatio = 0.8, -- of a normal jump's height
+	WallJumpPushOff = 16,
+	-- Share of your speed along the wall that you keep.
+	WallJumpAlongCarry = 0.8,
+	-- Walls count as the same wall if they're the same part with normals
+	-- closer than this (dot product).
+	WallSameNormalDot = 0.9,
+
+	-- Facing --------------------------------------------------------------------
+	-- How fast the character's body turns toward where it's going.
+	FacingTurnRate = 20,
+
+	-- Internals -----------------------------------------------------------------
+	-- Acceleration the velocity mover may use to enforce our velocity.
+	MoverAcceleration = 4000,
+	-- If the real velocity differs from what we asked for by more than this,
+	-- something (a wall, a player, a prop) got in the way: adopt the real one.
+	BlockTolerance = 6,
 }
 
 return MovementConfig

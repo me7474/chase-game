@@ -2,25 +2,32 @@
 --[[
 	MovementController (LocalScript in StarterCharacterScripts)
 
-	Prototype movement for the tag game:
-	  * Run at Config.WalkSpeed (20).
-	  * Jump next to a wall -> short wall run along it.
-	  * Press jump during the wall run -> one wall jump (2/3 the height of a
-	    normal jump) that kicks you away from the wall.
-	  * E on the ground -> slide. E in the air -> dive (lands into a slide).
-	    Both start fast and bleed speed; once slow enough you get back up and
-	    walk speed ramps back to full.
+	One continuous movement model instead of separate modes. Every frame we
+	work out a horizontal SPEED and DIRECTION and enforce them with a
+	LinearVelocity on the HumanoidRootPart (horizontal axes only; gravity and
+	jumps keep the vertical axis). The Humanoid still handles standing,
+	stairs, slopes and ground jumps.
 
-	The character is client-owned, so driving it locally replicates to the
-	server automatically. All forced movement goes through a single
-	LinearVelocity constraint on the HumanoidRootPart so the Humanoid's own
-	controller can't fight it.
+	  * Running: speed eases toward WalkSpeed; direction follows the stick at
+	    a turn rate. Big direction changes plant and brake (crisp jukes).
+	  * Momentum: speed above WalkSpeed ("overspeed") drains slowly and carries
+	    through jumps. Hard turns burn it; gentle curves keep it.
+	  * Slide (E on the ground): a modifier, not a mode. Friction and drag
+	    instead of acceleration, slopes speed you up or slow you down.
+	  * Dive (E in the air): a burst of speed plus a small hop, then a belly
+	    slide on landing.
+	  * Walls: in the air, nearby walls you're moving along give a contact
+	    strength that cancels gravity and holds you on. Steer away or slow
+	    down and you peel off.
+	  * Wall jump: jump near a wall in the air. Each wall works once per
+	    airtime.
 
-	The current state is mirrored to the character attributes "MoveState"
-	("Default" | "WallRun" | "WallJump" | "Slide" | "Dive") and "MoveVariant"
-	("" | "Left" | "Right" | "Cling" for wall moves, "Feet" | "Belly" for
-	slides), and sent to the server (ReplicatedStorage.MovementState) so other
-	players' clients can animate this character too.
+	Published for the animator / other systems:
+	  MoveState   "Default" | "WallRun" | "WallJump" | "Slide" | "Dive"
+	  MoveVariant "" | "Left" | "Right" | "Cling" | "Feet" | "Belly"
+	  WallAmount  0-1 wall contact strength (local only, every frame)
+	MoveState/MoveVariant also go to the server (ReplicatedStorage.MovementState)
+	so other players' clients can animate this character.
 ]]
 
 local ContextActionService = game:GetService("ContextActionService")
@@ -36,9 +43,11 @@ local humanoid = character:WaitForChild("Humanoid") :: Humanoid
 local root = character:WaitForChild("HumanoidRootPart") :: BasePart
 
 humanoid.WalkSpeed = Config.WalkSpeed
+-- We turn the body ourselves.
+humanoid.AutoRotate = false
 
 --------------------------------------------------------------------------------
--- Velocity mover
+-- Velocity mover (horizontal only)
 --------------------------------------------------------------------------------
 
 local attachment = Instance.new("Attachment")
@@ -52,21 +61,8 @@ mover.RelativeTo = Enum.ActuatorRelativeTo.World
 mover.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
 mover.ForceLimitMode = Enum.ForceLimitMode.PerAxis
 mover.MaxAxesForce = Vector3.zero
-mover.Enabled = false
+mover.Enabled = true
 mover.Parent = root
-
--- Drive the root toward `velocity`. If `controlVertical` is false, gravity and
--- jumps keep full control of the Y axis.
-local function drive(velocity: Vector3, controlVertical: boolean)
-	local force = root.AssemblyMass * Config.MoverAcceleration
-	mover.MaxAxesForce = Vector3.new(force, if controlVertical then force else 0, force)
-	mover.VectorVelocity = velocity
-	mover.Enabled = true
-end
-
-local function release()
-	mover.Enabled = false
-end
 
 --------------------------------------------------------------------------------
 -- Helpers
@@ -87,6 +83,11 @@ local function lerp(a: number, b: number, t: number): number
 	return a + (b - a) * t
 end
 
+local function smoothstep(edge0: number, edge1: number, x: number): number
+	local t = math.clamp((x - edge0) / (edge1 - edge0), 0, 1)
+	return t * t * (3 - 2 * t)
+end
+
 local function isGrounded(): boolean
 	return humanoid.FloorMaterial ~= Enum.Material.Air
 end
@@ -95,26 +96,20 @@ local function facingDirection(): Vector3
 	return safeUnit(flat(root.CFrame.LookVector), Vector3.new(0, 0, -1))
 end
 
--- Direction the player wants to go: stick/WASD if held, otherwise facing.
-local function inputDirection(): Vector3
-	local move = flat(humanoid.MoveDirection)
-	if move.Magnitude > 0.1 then
-		return move.Unit
+-- Rotate unit vector `from` toward `to` around Y by at most `maxAngle`
+-- radians. Returns the new direction and the angle actually turned.
+local function rotateToward(from: Vector3, to: Vector3, maxAngle: number): (Vector3, number)
+	local angle = math.acos(math.clamp(from:Dot(to), -1, 1))
+	if angle <= maxAngle then
+		return to, angle
 	end
-	return facingDirection()
+	local sign = if from:Cross(to).Y >= 0 then 1 else -1
+	local rotated = CFrame.Angles(0, sign * maxAngle, 0):VectorToWorldSpace(from)
+	return safeUnit(flat(rotated), from), maxAngle
 end
 
--- Turn smoothly toward `dir` instead of snapping.
-local function faceDirection(dir: Vector3, dt: number)
-	local target = flat(dir)
-	if target.Magnitude < 1e-3 then
-		return
-	end
-	target = target.Unit
-	local alpha = 1 - math.exp(-Config.FacingTurnRate * dt)
-	local facing = safeUnit(facingDirection():Lerp(target, alpha), target)
-	local pos = root.Position
-	root.CFrame = CFrame.lookAt(pos, pos + facing)
+local function angleBetween(a: Vector3, b: Vector3): number
+	return math.acos(math.clamp(a:Dot(b), -1, 1))
 end
 
 -- Initial upward velocity of a normal jump for this humanoid.
@@ -125,8 +120,13 @@ local function baseJumpVelocity(): number
 	return math.sqrt(2 * workspace.Gravity * humanoid.JumpHeight)
 end
 
+local function setVerticalVelocity(y: number)
+	local v = root.AssemblyLinearVelocity
+	root.AssemblyLinearVelocity = Vector3.new(v.X, y, v.Z)
+end
+
 --------------------------------------------------------------------------------
--- Wall detection
+-- Raycasts
 --------------------------------------------------------------------------------
 
 local rayParams = RaycastParams.new()
@@ -146,341 +146,414 @@ local function isWallHit(result: RaycastResult?): boolean
 		and not isCharacterPart(result.Instance)
 end
 
--- Look to the sides and front (relative to travel direction) for a wall.
-local function findWall(): RaycastResult?
-	local forward = safeUnit(flat(root.AssemblyLinearVelocity), facingDirection())
+local function floorNormal(): Vector3
+	local result = workspace:Raycast(root.Position, Vector3.new(0, -6, 0), rayParams)
+	return if result then result.Normal else Vector3.yAxis
+end
+
+--------------------------------------------------------------------------------
+-- Movement state
+--------------------------------------------------------------------------------
+
+-- Horizontal motion we enforce.
+local speed = 0
+local direction = facingDirection()
+local lastCommanded = Vector3.zero
+
+-- Modifiers.
+local sliding = false
+local slideKind = "Feet"
+local lastSlideEnd = -math.huge
+local lastSlideBoost = -math.huge
+local airborneSince = -math.huge
+local diving = false
+
+-- Per-airtime flags, reset on landing.
+local jumpedThisAir = false
+local diveUsed = false
+type UsedWall = { part: Instance, normal: Vector3 }
+local usedWalls: { UsedWall } = {}
+
+-- Wall contact.
+local currentWall: UsedWall? = nil
+local wallContactTime = 0
+local wallStrength = 0
+local wallNormal = Vector3.zero
+local wallSide = "Cling"
+local lastWallJump = -math.huge
+local wallJumpSide = "Cling"
+
+-- Input.
+local slideHeld = false
+local wasGrounded = isGrounded()
+local cameraOffsetY = 0
+
+-- What we're showing (for the animator and the server).
+local shownState = ""
+local shownVariant = ""
+
+local function resetAirFlags()
+	jumpedThisAir = false
+	diveUsed = false
+	table.clear(usedWalls)
+	currentWall = nil
+	wallContactTime = 0
+end
+
+--------------------------------------------------------------------------------
+-- Momentum
+--------------------------------------------------------------------------------
+
+-- Turning `turned` radians this frame: anything beyond the gentle-curve rate
+-- burns overspeed.
+local function applyCutPenalty(turned: number, dt: number)
+	if speed <= Config.WalkSpeed then
+		return
+	end
+	local excess = turned - math.rad(Config.CutTurnRate) * dt
+	if excess > 0 then
+		local overspeed = speed - Config.WalkSpeed
+		speed = Config.WalkSpeed + overspeed * math.max(0, 1 - Config.CutPenalty * excess)
+	end
+end
+
+local function drainOverspeed(rate: number, dt: number)
+	if speed > Config.WalkSpeed then
+		speed = math.max(Config.WalkSpeed, speed - rate * dt)
+	end
+end
+
+-- Shared steering for ground and air. Returns the direction the body should
+-- face while braking for a reversal (nil otherwise).
+local function steer(input: Vector3, turnRate: number, accel: number, brake: number, dt: number): Vector3?
+	local inputAmount = math.min(1, input.Magnitude)
+	if inputAmount < 0.05 then
+		return nil
+	end
+	local want = input.Unit
+
+	if speed < 0.5 then
+		direction = want
+	elseif angleBetween(direction, want) > math.rad(Config.ReverseAngle) then
+		-- Plant and brake, then go the new way.
+		speed = math.max(0, speed - brake * dt)
+		if speed < 0.5 then
+			direction = want
+		end
+		return want
+	else
+		local turned
+		direction, turned = rotateToward(direction, want, math.rad(turnRate) * dt)
+		applyCutPenalty(turned, dt)
+	end
+
+	local target = Config.WalkSpeed * inputAmount
+	if speed < target then
+		speed = math.min(target, speed + accel * dt)
+	elseif speed <= Config.WalkSpeed and speed > target then
+		-- Partial stick: settle down to the slower target.
+		speed = math.max(target, speed - brake * dt)
+	end
+	return nil
+end
+
+--------------------------------------------------------------------------------
+-- Slide and dive
+--------------------------------------------------------------------------------
+
+local function startSlide(kind: string)
+	local now = os.clock()
+	sliding = true
+	slideKind = kind
+	diving = false
+
+	if speed < 2 then
+		direction = safeUnit(flat(humanoid.MoveDirection), facingDirection())
+	end
+	if kind == "Feet" and now - lastSlideBoost >= Config.SlideBoostCooldown then
+		speed = math.max(speed, Config.SlideStartSpeed)
+		lastSlideBoost = now
+	end
+end
+
+local function endSlide()
+	sliding = false
+	lastSlideEnd = os.clock()
+end
+
+local function updateSlide(input: Vector3, dt: number)
+	-- Slopes: gravity along the floor, horizontal part only.
+	local normal = floorNormal()
+	local downhill = flat(Vector3.new(0, -1, 0) + normal * normal.Y)
+	local velocity = direction * speed + downhill * workspace.Gravity * Config.SlideSlopeAccel * dt
+	speed = velocity.Magnitude
+	direction = safeUnit(velocity, direction)
+
+	-- Friction and drag.
+	speed = math.max(0, speed - (Config.SlideFriction + Config.SlideDrag * speed) * dt)
+
+	-- Light steering.
+	if input.Magnitude > 0.05 then
+		direction = rotateToward(direction, input.Unit, math.rad(Config.SlideTurnRate) * dt)
+	end
+
+	if speed < Config.SlideGetUpSpeed then
+		endSlide()
+	end
+end
+
+local function startDive()
+	diveUsed = true
+	diving = true
+	local input = flat(humanoid.MoveDirection)
+	if input.Magnitude > 0.05 then
+		direction = input.Unit
+	elseif speed < 1 then
+		direction = facingDirection()
+	end
+	speed = math.max(Config.DiveStartSpeed, speed + Config.DiveBoost)
+	setVerticalVelocity(Config.DiveUpVelocity)
+end
+
+local function updateDive(input: Vector3, dt: number)
+	if input.Magnitude > 0.05 then
+		direction = rotateToward(direction, input.Unit, math.rad(Config.DiveTurnRate) * dt)
+	end
+	drainOverspeed(Config.DiveDecay, dt)
+end
+
+--------------------------------------------------------------------------------
+-- Walls
+--------------------------------------------------------------------------------
+
+local function isUsedWall(part: Instance, normal: Vector3): boolean
+	for _, used in usedWalls do
+		if used.part == part and used.normal:Dot(normal) > Config.WallSameNormalDot then
+			return true
+		end
+	end
+	return false
+end
+
+local function sameWall(a: UsedWall?, part: Instance, normal: Vector3): boolean
+	return a ~= nil and a.part == part and a.normal:Dot(normal) > Config.WallSameNormalDot
+end
+
+-- Nearest usable wall around us (sides and front, relative to travel).
+local function findWall(input: Vector3): RaycastResult?
+	local forward = if speed > 1 then direction else facingDirection()
 	local right = forward:Cross(Vector3.yAxis)
-	local directions = {
-		right,
-		-right,
-		forward,
-		(forward + right).Unit,
-		(forward - right).Unit,
-	}
+	local directions = { right, -right, forward, (forward + right).Unit, (forward - right).Unit }
+	if input.Magnitude > 0.05 then
+		table.insert(directions, input.Unit)
+	end
 
 	local best: RaycastResult? = nil
 	for _, dir in directions do
 		local result = workspace:Raycast(root.Position, dir * Config.WallDetectDistance, rayParams)
-		if result and isWallHit(result) and (best == nil or result.Distance < best.Distance) then
+		if
+			result
+			and isWallHit(result)
+			and not isUsedWall(result.Instance, flat(result.Normal).Unit)
+			and (best == nil or result.Distance < best.Distance)
+		then
 			best = result
 		end
 	end
 	return best
 end
 
---------------------------------------------------------------------------------
--- State
---------------------------------------------------------------------------------
-
-type MoveState = "Default" | "WallRun" | "WallJump" | "Slide" | "Dive"
-
-local state: MoveState = "Default"
-local stateStart = os.clock()
-
--- Per-airtime flags, reset on landing.
-local jumpedThisAir = false
-local wallRunUsed = false
-local wallJumpUsed = false
-local diveUsed = false
-
--- Wall run data.
-local wallNormal = Vector3.zero
-local wallAlongDir = Vector3.zero
-local wallAlongSpeed = 0
-local lastWallRunEnd = -math.huge
-local wallVariant = "Cling"
-
--- Slide / dive data.
-local slideDir = Vector3.zero
-local slideSpeed = 0
-local lastSlideEnd = -math.huge
-local diveDir = Vector3.zero
-local diveSpeed = 0
-
--- Get-up walk speed ramp after a slide.
-local getUpFromSpeed = Config.WalkSpeed
-local getUpStart = -math.huge
-
-local cameraOffsetY = 0
-
-local function setState(newState: MoveState, variant: string?)
-	state = newState
-	stateStart = os.clock()
-	local moveVariant = variant or ""
-	character:SetAttribute("MoveState", newState)
-	character:SetAttribute("MoveVariant", moveVariant)
-	stateRemote:FireServer(newState, moveVariant)
-
-	-- Wall runs, slides and dives lock facing to their travel direction.
-	humanoid.AutoRotate = not (newState == "WallRun" or newState == "Slide" or newState == "Dive")
-
-	if newState == "Default" then
-		release()
+local function sideOfWall(normal: Vector3): string
+	local along = direction - normal * direction:Dot(normal)
+	if along.Magnitude < 0.2 then
+		return "Cling"
 	end
+	local right = along.Unit:Cross(Vector3.yAxis)
+	return if -normal:Dot(right) > 0 then "Right" else "Left"
 end
 
-local function resetAirFlags()
-	jumpedThisAir = false
-	wallRunUsed = false
-	wallJumpUsed = false
-	diveUsed = false
+local function leaveCurrentWall()
+	if currentWall and wallContactTime > 0.15 then
+		-- Spent: it won't hold you again this airtime.
+		table.insert(usedWalls, currentWall)
+	end
+	currentWall = nil
+	wallContactTime = 0
 end
 
---------------------------------------------------------------------------------
--- Wall run / wall jump
---------------------------------------------------------------------------------
+-- Returns the wall we're touching (if any) so jump presses can use it.
+local function updateWall(input: Vector3, dt: number): RaycastResult?
+	local canUseWalls = jumpedThisAir or not Config.WallRequiresJump
+	local wall = if canUseWalls and not diving then findWall(input) else nil
+	local target = 0
 
-local function canStartWallRun(): boolean
-	if wallRunUsed then
-		return false
-	end
-	if Config.WallRunRequiresJump and not jumpedThisAir then
-		return false
-	end
-	-- Must be actively steering, so just brushing a wall doesn't trigger it.
-	return flat(humanoid.MoveDirection).Magnitude > 0.1
-end
-
-local function startWallRun(wall: RaycastResult)
-	local normal = safeUnit(flat(wall.Normal), -facingDirection())
-	local velocity = flat(root.AssemblyLinearVelocity)
-
-	-- Moving away from the wall? Don't grab it.
-	if velocity:Dot(normal) > 2 then
-		return
-	end
-
-	-- Run along the wall in whatever direction we were already going. If we
-	-- hit it head-on, fall back to where the player is facing / steering.
-	local along = velocity - normal * velocity:Dot(normal)
-	local fallback = inputDirection()
-	fallback -= normal * fallback:Dot(normal)
-
-	wallNormal = normal
-	wallAlongDir = if along.Magnitude > 1 then along.Unit else safeUnit(fallback, Vector3.zero)
-	wallAlongSpeed = math.clamp(along.Magnitude, Config.WallRunMinSpeed, Config.WallRunMaxSpeed)
-	wallRunUsed = true
-
-	-- Which side the wall is on, relative to the direction we're running.
-	if wallAlongDir.Magnitude < 1e-3 then
-		wallVariant = "Cling"
-	else
-		local right = wallAlongDir:Cross(Vector3.yAxis)
-		wallVariant = if -wallNormal:Dot(right) > 0 then "Right" else "Left"
-	end
-	setState("WallRun", wallVariant)
-end
-
-local function endWallRun()
-	lastWallRunEnd = os.clock()
-	setState("Default")
-end
-
-local function updateWallRun(dt: number, elapsed: number, grounded: boolean)
-	if grounded or elapsed >= Config.WallRunDuration then
-		endWallRun()
-		return
-	end
-
-	-- Make sure the wall is still there (ran off the end / around a corner).
-	local result = workspace:Raycast(root.Position, -wallNormal * (Config.WallDetectDistance + 0.5), rayParams)
-	if not isWallHit(result) then
-		endWallRun()
-		return
-	end
-	assert(result, "checked by isWallHit")
-
-	-- Follow gently curved walls.
-	wallNormal = safeUnit(flat(result.Normal), wallNormal)
-	local along = wallAlongDir - wallNormal * wallAlongDir:Dot(wallNormal)
-	wallAlongDir = safeUnit(along, Vector3.zero)
-
-	if wallAlongDir.Magnitude > 1e-3 then
-		faceDirection(wallAlongDir, dt)
-	else
-		faceDirection(-wallNormal, dt)
-	end
-
-	local alpha = elapsed / Config.WallRunDuration
-	local vertical = lerp(Config.WallRunStartUpVelocity, Config.WallRunEndUpVelocity, alpha)
-	drive(
-		wallAlongDir * wallAlongSpeed - wallNormal * Config.WallRunStickVelocity + Vector3.new(0, vertical, 0),
-		true
-	)
-end
-
-local function canWallJump(): boolean
-	if wallJumpUsed then
-		return false
-	end
-	if state == "WallRun" then
-		return true
-	end
-	-- Coyote-time: just slid off the end of the wall.
-	return state == "Default"
-		and not isGrounded()
-		and os.clock() - lastWallRunEnd <= Config.WallJumpGraceTime
-end
-
-local function wallJump()
-	wallJumpUsed = true
-
-	local upVelocity = baseJumpVelocity() * math.sqrt(Config.WallJumpHeightRatio)
-	local horizontal = wallNormal * Config.WallJumpPushOff
-		+ wallAlongDir * wallAlongSpeed * Config.WallJumpAlongCarry
-
-	setState("WallJump", wallVariant)
-	-- Lock horizontal velocity for a moment; Y is left to gravity.
-	drive(horizontal, false)
-	root.AssemblyLinearVelocity = horizontal + Vector3.new(0, upVelocity, 0)
-end
-
-local function updateWallJump(elapsed: number, grounded: boolean)
-	if grounded or elapsed >= Config.WallJumpControlLockTime then
-		setState("Default")
-	end
-end
-
---------------------------------------------------------------------------------
--- Momentum helpers
---------------------------------------------------------------------------------
-
--- Bleed speed: constant friction plus drag proportional to speed.
-local function decelerate(speed: number, friction: number, drag: number, dt: number): number
-	return math.max(0, speed - (friction + drag * speed) * dt)
-end
-
--- If something (a wall, a prop) stopped us, don't keep pushing at the old
--- speed. Skipped for the first moments of a move, while the mover is still
--- getting up to speed.
-local function clampToActualSpeed(speed: number, elapsed: number): number
-	if elapsed < 0.1 then
-		return speed
-	end
-	return math.min(speed, flat(root.AssemblyLinearVelocity).Magnitude + 4)
-end
-
-local function startGetUp(fromSpeed: number)
-	getUpFromSpeed = math.clamp(fromSpeed, 0, Config.WalkSpeed)
-	getUpStart = os.clock()
-end
-
-local function updateWalkSpeed()
-	local t = if Config.GetUpTime > 0 then (os.clock() - getUpStart) / Config.GetUpTime else 1
-	if t >= 1 then
-		humanoid.WalkSpeed = Config.WalkSpeed
-	else
-		humanoid.WalkSpeed = lerp(getUpFromSpeed, Config.WalkSpeed, t)
-	end
-end
-
---------------------------------------------------------------------------------
--- Slide
---------------------------------------------------------------------------------
-
--- kind: "Feet" for a normal slide, "Belly" when landing out of a dive.
-local function startSlide(direction: Vector3, startSpeed: number, kind: string)
-	slideDir = direction
-	slideSpeed = startSpeed
-	setState("Slide", kind)
-	drive(slideDir * slideSpeed, false)
-end
-
--- `getUp`: ramp walk speed back up from the slide speed. Not wanted when the
--- slide ends by jumping or running off a ledge.
-local function endSlide(getUp: boolean)
-	lastSlideEnd = os.clock()
-	if getUp then
-		startGetUp(slideSpeed)
-	end
-	setState("Default")
-end
-
-local function updateSlide(dt: number, elapsed: number, grounded: boolean)
-	-- Slid off a ledge.
-	if not grounded then
-		endSlide(false)
-		return
-	end
-
-	slideSpeed = decelerate(slideSpeed, Config.SlideFriction, Config.SlideDrag, dt)
-	slideSpeed = clampToActualSpeed(slideSpeed, elapsed)
-
-	-- Slowed down enough: get back up.
-	if slideSpeed <= Config.SlideGetUpSpeed then
-		endSlide(true)
-		return
-	end
-
-	-- Light steering toward movement input.
-	local move = flat(humanoid.MoveDirection)
-	if Config.SlideSteerRate > 0 and move.Magnitude > 0.1 then
-		local bent = slideDir:Lerp(move.Unit, math.min(1, Config.SlideSteerRate * dt))
-		slideDir = safeUnit(bent, slideDir)
-	end
-
-	faceDirection(slideDir, dt)
-	drive(slideDir * slideSpeed, false)
-end
-
---------------------------------------------------------------------------------
--- Dive
---------------------------------------------------------------------------------
-
-local function startDive()
-	diveUsed = true
-	diveDir = inputDirection()
-	diveSpeed = math.max(Config.DiveStartSpeed, flat(root.AssemblyLinearVelocity).Magnitude)
-
-	setState("Dive")
-	drive(diveDir * diveSpeed, false)
-
-	local v = root.AssemblyLinearVelocity
-	root.AssemblyLinearVelocity = Vector3.new(v.X, Config.DiveUpVelocity, v.Z)
-end
-
-local function updateDive(dt: number, elapsed: number, grounded: boolean)
-	diveSpeed = decelerate(diveSpeed, Config.DiveFriction, Config.DiveDrag, dt)
-	diveSpeed = clampToActualSpeed(diveSpeed, elapsed)
-
-	if grounded then
-		if Config.DiveLandIntoSlide and diveSpeed > Config.SlideGetUpSpeed then
-			-- Keep the dive's momentum into the slide.
-			startSlide(diveDir, diveSpeed, "Belly")
-		else
-			startGetUp(diveSpeed)
-			setState("Default")
+	if wall then
+		local normal = flat(wall.Normal).Unit
+		if not sameWall(currentWall, wall.Instance, normal) then
+			leaveCurrentWall()
+			currentWall = { part = wall.Instance, normal = normal }
 		end
+		-- The run-time budget only counts down once the wall is holding you
+		-- (not while you're still rising from the jump).
+		if root.AssemblyLinearVelocity.Y < Config.WallMaxRiseSpeed then
+			wallContactTime += dt
+		end
+		wallNormal = normal
+
+		local velocity = direction * speed
+		local alongSpeed = (velocity - normal * velocity:Dot(normal)).Magnitude
+		local alongAmount = smoothstep(Config.WallMinAlongSpeed, Config.WallFullAlongSpeed, alongSpeed)
+		local closeAmount = 1 - smoothstep(Config.WallFullDistance, Config.WallDetectDistance, wall.Distance)
+		local away = if input.Magnitude > 0.05 then input.Unit:Dot(normal) else 0
+		local holdAmount = 1 - smoothstep(Config.WallReleaseStart, Config.WallReleaseInput, away)
+		local timeLeft = 1 - math.clamp(wallContactTime / Config.WallRunTime, 0, 1)
+		target = alongAmount * closeAmount * holdAmount * timeLeft
+	else
+		leaveCurrentWall()
+	end
+
+	-- Smooth so contact eases in and out.
+	wallStrength = lerp(wallStrength, target, 1 - math.exp(-14 * dt))
+	if wallStrength < 0.01 then
+		wallStrength = 0
+	end
+
+	if wallStrength > 0 then
+		local v = root.AssemblyLinearVelocity
+		local y = v.Y
+		-- Gravity works as normal while you're still rising fast, so walls
+		-- can't add height to a jump; they hold you near the top of it.
+		if y < Config.WallMaxRiseSpeed then
+			y += workspace.Gravity * Config.WallGravityCancel * wallStrength * dt
+		end
+		if y < 0 then
+			y *= math.exp(-Config.WallFallDamping * wallStrength * dt)
+		end
+		setVerticalVelocity(y)
+
+		-- Run along the wall instead of into it, and stay close to it.
+		local intoWall = direction:Dot(wallNormal)
+		if intoWall < 0 then
+			local along = direction - wallNormal * intoWall
+			direction = safeUnit(direction:Lerp(safeUnit(along, direction), wallStrength), direction)
+		end
+		local pull = -wallNormal * Config.WallStick * wallStrength * dt
+		local velocity = direction * speed + pull
+		speed = velocity.Magnitude
+		direction = safeUnit(velocity, direction)
+		wallSide = sideOfWall(wallNormal)
+	end
+
+	return wall
+end
+
+local function wallJump(wall: RaycastResult)
+	local normal = flat(wall.Normal).Unit
+	table.insert(usedWalls, { part = wall.Instance, normal = normal })
+	currentWall = nil
+	wallContactTime = 0
+	wallStrength = 0
+
+	local velocity = direction * speed
+	local along = velocity - normal * velocity:Dot(normal)
+	local horizontal = along * Config.WallJumpAlongCarry + normal * Config.WallJumpPushOff
+	speed = horizontal.Magnitude
+	direction = safeUnit(horizontal, normal)
+
+	local up = baseJumpVelocity() * math.sqrt(Config.WallJumpHeightRatio)
+	root.AssemblyLinearVelocity = Vector3.new(horizontal.X, up, horizontal.Z)
+	lastCommanded = horizontal
+
+	lastWallJump = os.clock()
+	wallJumpSide = sideOfWall(normal)
+	diving = false
+end
+
+--------------------------------------------------------------------------------
+-- Publishing state
+--------------------------------------------------------------------------------
+
+local function publish(state: string, variant: string)
+	character:SetAttribute("WallAmount", wallStrength)
+	if state == shownState and variant == shownVariant then
 		return
 	end
-	faceDirection(diveDir, dt)
-	drive(diveDir * diveSpeed, false)
+	shownState = state
+	shownVariant = variant
+	character:SetAttribute("MoveState", state)
+	character:SetAttribute("MoveVariant", variant)
+	stateRemote:FireServer(state, variant)
+end
+
+local function currentDisplayState(): (string, string)
+	if sliding then
+		return "Slide", slideKind
+	elseif diving then
+		return "Dive", ""
+	elseif os.clock() - lastWallJump < 0.35 then
+		return "WallJump", wallJumpSide
+	elseif wallStrength > 0.2 then
+		return "WallRun", wallSide
+	end
+	return "Default", ""
+end
+
+--------------------------------------------------------------------------------
+-- Facing
+--------------------------------------------------------------------------------
+
+local function updateFacing(override: Vector3?, dt: number)
+	local target: Vector3? = nil
+	if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+		-- Shift lock / first person: face the camera.
+		local camera = workspace.CurrentCamera
+		if camera then
+			target = flat(camera.CFrame.LookVector)
+		end
+	elseif override then
+		target = override
+	elseif wallStrength > 0.3 then
+		target = direction - wallNormal * direction:Dot(wallNormal)
+	elseif speed > 1 then
+		target = direction
+	end
+	if not target or target.Magnitude < 1e-3 then
+		return
+	end
+
+	local alpha = 1 - math.exp(-Config.FacingTurnRate * dt)
+	local facing = safeUnit(facingDirection():Lerp(target.Unit, alpha), target.Unit)
+	local pos = root.Position
+	root.CFrame = CFrame.lookAt(pos, pos + facing)
 end
 
 --------------------------------------------------------------------------------
 -- Input
 --------------------------------------------------------------------------------
 
+local touchingWall: RaycastResult? = nil
+
 local function onJumpPressed()
-	if humanoid.Health <= 0 then
+	if humanoid.Health <= 0 or isGrounded() then
+		-- Ground jumps are the Humanoid's.
 		return
 	end
-	if canWallJump() then
-		wallJump()
+	if touchingWall then
+		sliding = false
+		wallJump(touchingWall)
+		touchingWall = nil
 	end
-	-- Ground jumps are handled by the Humanoid as usual.
 end
 
 local function onSlideDivePressed()
 	if humanoid.Health <= 0 then
 		return
 	end
-
 	if isGrounded() then
-		if state == "Default" and os.clock() - lastSlideEnd >= Config.SlideCooldown then
-			startSlide(inputDirection(), math.max(Config.SlideStartSpeed, flat(root.AssemblyLinearVelocity).Magnitude), "Feet")
+		if not sliding and os.clock() - lastSlideEnd >= Config.SlideCooldown then
+			startSlide("Feet")
 		end
-	elseif not diveUsed and (state == "Default" or state == "WallRun" or state == "WallJump") then
+	elseif not diveUsed then
 		startDive()
 	end
 end
@@ -519,24 +592,23 @@ table.insert(
 local SLIDE_DIVE_ACTION = "SlideDive"
 ContextActionService:BindAction(SLIDE_DIVE_ACTION, function(_, inputState: Enum.UserInputState)
 	if inputState == Enum.UserInputState.Begin then
+		slideHeld = true
 		onSlideDivePressed()
+	elseif inputState == Enum.UserInputState.End or inputState == Enum.UserInputState.Cancel then
+		slideHeld = false
 	end
 	return Enum.ContextActionResult.Sink
 end, true, Enum.KeyCode.E, Enum.KeyCode.ButtonX)
 ContextActionService:SetTitle(SLIDE_DIVE_ACTION, "Slide")
-
---------------------------------------------------------------------------------
--- Humanoid state tracking
---------------------------------------------------------------------------------
 
 table.insert(
 	connections,
 	humanoid.StateChanged:Connect(function(_, newState: Enum.HumanoidStateType)
 		if newState == Enum.HumanoidStateType.Jumping then
 			jumpedThisAir = true
-			-- Jumping out of a slide cancels it.
-			if state == "Slide" then
-				endSlide(false)
+			-- Jumping out of a slide keeps all its speed.
+			if sliding then
+				endSlide()
 			end
 		elseif
 			newState == Enum.HumanoidStateType.Landed
@@ -559,31 +631,84 @@ table.insert(
 		if humanoid.Health <= 0 then
 			return
 		end
+		local now = os.clock()
 
-		local grounded = isGrounded()
-		local elapsed = os.clock() - stateStart
-
-		if state == "Default" then
-			if not grounded and canStartWallRun() then
-				local wall = findWall()
-				if wall then
-					startWallRun(wall)
-				end
-			end
-		elseif state == "WallRun" then
-			updateWallRun(dt, elapsed, grounded)
-		elseif state == "WallJump" then
-			updateWallJump(elapsed, grounded)
-		elseif state == "Slide" then
-			updateSlide(dt, elapsed, grounded)
-		elseif state == "Dive" then
-			updateDive(dt, elapsed, grounded)
+		-- If something blocked or pushed us, adopt the real velocity.
+		local actual = flat(root.AssemblyLinearVelocity)
+		if (actual - lastCommanded).Magnitude > Config.BlockTolerance then
+			speed = actual.Magnitude
+			direction = safeUnit(actual, direction)
 		end
 
-		updateWalkSpeed()
+		local grounded = isGrounded()
+		local input = flat(humanoid.MoveDirection)
+		local faceOverride: Vector3? = nil
+
+		-- Landing / takeoff.
+		if grounded and not wasGrounded then
+			if diving then
+				diving = false
+				if Config.DiveLandIntoSlide and speed > Config.SlideGetUpSpeed then
+					startSlide("Belly")
+				end
+			elseif Config.SlideOnLandWhenHeld and slideHeld and not sliding and speed > Config.WalkSpeed then
+				startSlide("Feet")
+			end
+		elseif not grounded and wasGrounded then
+			airborneSince = now
+		end
+		wasGrounded = grounded
+
+		if sliding then
+			-- Slid off a ledge: keep the speed, stop sliding.
+			if not grounded and now - airborneSince > 0.15 then
+				endSlide()
+			else
+				updateSlide(input, dt)
+			end
+		end
+
+		touchingWall = nil
+		if not sliding then
+			if diving then
+				updateDive(input, dt)
+				wallStrength = 0
+			elseif grounded then
+				faceOverride = steer(
+					input,
+					Config.GroundTurnRate,
+					Config.WalkSpeed / Config.GroundAccelTime,
+					Config.WalkSpeed / Config.GroundDecelTime,
+					dt
+				)
+				if input.Magnitude < 0.05 then
+					speed = math.max(0, speed - (Config.WalkSpeed / Config.GroundDecelTime) * dt)
+				end
+				drainOverspeed(Config.GroundOverspeedDecay, dt)
+				wallStrength = 0
+			else
+				faceOverride = steer(input, Config.AirTurnRate, Config.AirAccel, Config.AirAccel, dt)
+				drainOverspeed(Config.AirOverspeedDecay, dt)
+				touchingWall = updateWall(input, dt)
+			end
+		else
+			wallStrength = 0
+		end
+
+		speed = math.min(speed, Config.MaxSpeed)
+		local horizontal = direction * speed
+		local force = root.AssemblyMass * Config.MoverAcceleration
+		mover.MaxAxesForce = Vector3.new(force, 0, force)
+		mover.VectorVelocity = horizontal
+		lastCommanded = horizontal
+
+		updateFacing(faceOverride, dt)
+
+		local state, variant = currentDisplayState()
+		publish(state, variant)
 
 		-- Lower the camera while sliding.
-		local targetOffset = if state == "Slide" then -Config.SlideCameraDrop else 0
+		local targetOffset = if sliding then -Config.SlideCameraDrop else 0
 		cameraOffsetY = lerp(cameraOffsetY, targetOffset, math.min(1, dt * 12))
 		humanoid.CameraOffset = Vector3.new(0, cameraOffsetY, 0)
 	end)
@@ -599,10 +724,10 @@ local function cleanup()
 	end
 	table.clear(connections)
 	ContextActionService:UnbindAction(SLIDE_DIVE_ACTION)
-	release()
+	mover.Enabled = false
 end
 
 humanoid.Died:Connect(cleanup)
 script.Destroying:Connect(cleanup)
 
-setState("Default")
+publish("Default", "")
