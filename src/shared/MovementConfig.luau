@@ -6,6 +6,11 @@
 	Speeds are in studs/second, accelerations in studs/second^2, times in
 	seconds, angles in degrees unless noted.
 
+	Design rule: moves never CREATE speed on flat ground, they only keep it.
+	Speed comes from running (up to SprintSpeed) and from the map (slopes,
+	drops). Tech is how you keep and redirect that speed through obstacles;
+	using it in the wrong place is slower than just running.
+
 	How the model works, in one paragraph:
 	Horizontal motion is a SPEED and a DIRECTION, tracked separately. Steering
 	turns the direction at a limited rate. Holding a direction gets you to
@@ -55,39 +60,52 @@ local MovementConfig = {
 	AirAccel = 60,
 	AirTurnRate = 290,
 
-	-- Slide (E on the ground) -------------------------------------------------
-	-- A slide sets your speed to at least SlideStartSpeed, but only if you've
-	-- spent SlideRechargeTime on the ground (not sliding) since your last
-	-- slide. Slide -> jump -> land -> slide gets no new boost, so chains run
-	-- out of speed; you have to touch down and run to earn the next one.
-	SlideStartSpeed = 44,
-	SlideRechargeTime = 0.5,
-	-- Minimum time between slides.
-	SlideCooldown = 0.35,
+	-- Slide (hold E on the ground) -----------------------------------------
+	-- A slide keeps the speed you had; it never adds any on flat ground, and
+	-- friction makes it slower than running there. Slopes are where it pays:
+	-- sliding downhill gains speed. Hold E to keep sliding, release to stand.
+	SlideMinSpeed = 16, -- can't start a slide slower than this
+	SlideMinTime = 0.25, -- a tap still slides at least this long
+	-- Minimum time from the end of one slide to the start of the next.
+	SlideCooldown = 0.5,
 	-- Speed loss per second: SlideFriction + SlideDrag * speed.
-	SlideFriction = 14,
-	SlideDrag = 1.0,
-	-- The slide ends when you drop below this. You then accelerate back up
-	-- to WalkSpeed like normal running.
-	SlideGetUpSpeed = 14,
+	SlideFriction = 8,
+	SlideDrag = 0.25,
+	-- The slide ends when you drop below this.
+	SlideGetUpSpeed = 12,
 	SlideTurnRate = 145,
 	-- How strongly slopes speed up / slow down a slide (1 = full gravity).
-	SlideSlopeAccel = 1.0,
+	SlideSlopeAccel = 0.6,
 	-- Camera drops by this much while sliding.
 	SlideCameraDrop = 1.5,
-	-- Holding E as you land turns the landing into a slide.
+	-- Holding E as you land turns the landing into a slide, keeping all your
+	-- speed (a plain landing loses some), and converting part of the fall into
+	-- forward speed: this share of how much faster you were falling than a
+	-- normal jump lands. Normal jumps convert nothing, so this only pays off
+	-- when dropping from height.
 	SlideOnLandWhenHeld = true,
+	SlideLandConversion = 0.35,
 
 	-- Dive (E in the air) --------------------------------------------------------
-	-- Dive speed is the larger of DiveStartSpeed and your speed + DiveBoost.
-	DiveStartSpeed = 40,
-	DiveBoost = 6,
-	DiveUpVelocity = 14,
+	-- A dive adds a little speed and a small hop for crossing gaps, but you
+	-- land in a belly slide that drains speed fast and then takes a moment to
+	-- get up from. So it's for distance, never for flat-ground speed.
+	DiveBoost = 8,
+	DiveUpVelocity = 12,
 	DiveTurnRate = 85,
-	-- Dive speed drains at this rate (down to SprintSpeed).
-	DiveDecay = 10,
-	-- Landing a dive rolls into a belly slide that keeps the dive's speed.
+	-- Dive speed above SprintSpeed drains at this rate in the air.
+	DiveDecay = 4,
 	DiveLandIntoSlide = true,
+	-- Belly slide: harsher than a normal slide, then a recovery where you can
+	-- only move at RecoverySpeedFactor * WalkSpeed.
+	BellyFriction = 30,
+	BellyDrag = 0.5,
+	BellyGetUpSpeed = 12,
+	BellyRecoveryTime = 0.3,
+	RecoverySpeedFactor = 0.4,
+
+	-- Speed treated as "very fast" by the camera and animations.
+	FastSpeed = 44,
 
 	-- Walls ---------------------------------------------------------------------
 	-- There's no wall "state": in the air, being near a wall gives you a

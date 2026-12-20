@@ -14,10 +14,11 @@
 	  * Momentum: speed above SprintSpeed ("overspeed") drains slowly and
 	    carries through jumps; plain landings cost some of it. Hard turns burn
 	    everything above WalkSpeed; gentle curves keep it.
-	  * Slide (E on the ground): a modifier, not a mode. Friction and drag
-	    instead of acceleration, slopes speed you up or slow you down.
-	  * Dive (E in the air): a burst of speed plus a small hop, then a belly
-	    slide on landing.
+	  * Slide (hold E on the ground): keeps your speed, never adds any on flat
+	    ground; friction slows it, slopes speed it up. Holding E as you land
+	    keeps your speed and turns part of a big drop into forward speed.
+	  * Dive (E in the air): a little speed and a small hop for crossing gaps,
+	    then a belly slide and a short recovery on landing.
 	  * Walls: in the air, nearby walls you're moving along give a contact
 	    strength that cancels gravity and holds you on. Steer away or slow
 	    down and you peel off.
@@ -166,9 +167,11 @@ local lastCommanded = Vector3.zero
 local sliding = false
 local slideKind = "Feet"
 local lastSlideEnd = -math.huge
--- Time spent on the ground, not sliding, since the last slide. A slide only
--- boosts once this reaches SlideRechargeTime, so slide/jump chains run dry.
-local groundTimeSinceSlide = math.huge
+local slideStart = -math.huge
+-- After a belly slide you can only move slowly until this time.
+local recoverUntil = -math.huge
+-- Vertical velocity last frame (for landing impacts).
+local lastVerticalSpeed = 0
 local airborneSince = -math.huge
 local diving = false
 
@@ -292,18 +295,25 @@ local function startSlide(kind: string)
 	slideKind = kind
 	diving = false
 
+	slideStart = os.clock()
 	if speed < 2 then
 		direction = safeUnit(flat(humanoid.MoveDirection), facingDirection())
 	end
-	if kind == "Feet" and groundTimeSinceSlide >= Config.SlideRechargeTime then
-		speed = math.max(speed, Config.SlideStartSpeed)
-	end
-	groundTimeSinceSlide = 0
 end
 
 local function endSlide()
 	sliding = false
 	lastSlideEnd = os.clock()
+	if slideKind == "Belly" then
+		recoverUntil = lastSlideEnd + Config.BellyRecoveryTime
+	end
+end
+
+-- Forward speed gained from landing into a slide: part of how much harder
+-- you hit the ground than a normal jump does.
+local function landingBonus(): number
+	local excess = -lastVerticalSpeed - baseJumpVelocity() * 1.05
+	return math.max(0, excess) * Config.SlideLandConversion
 end
 
 local function updateSlide(input: Vector3, dt: number)
@@ -315,14 +325,19 @@ local function updateSlide(input: Vector3, dt: number)
 	direction = safeUnit(velocity, direction)
 
 	-- Friction and drag.
-	speed = math.max(0, speed - (Config.SlideFriction + Config.SlideDrag * speed) * dt)
+	local belly = slideKind == "Belly"
+	local friction = if belly then Config.BellyFriction else Config.SlideFriction
+	local drag = if belly then Config.BellyDrag else Config.SlideDrag
+	speed = math.max(0, speed - (friction + drag * speed) * dt)
 
 	-- Light steering.
 	if input.Magnitude > 0.05 then
 		direction = rotateToward(direction, input.Unit, math.rad(Config.SlideTurnRate) * dt)
 	end
 
-	if speed < Config.SlideGetUpSpeed then
+	local getUpSpeed = if belly then Config.BellyGetUpSpeed else Config.SlideGetUpSpeed
+	local released = not belly and not slideHeld and os.clock() - slideStart >= Config.SlideMinTime
+	if speed < getUpSpeed or released then
 		endSlide()
 	end
 end
@@ -336,7 +351,7 @@ local function startDive()
 	elseif speed < 1 then
 		direction = facingDirection()
 	end
-	speed = math.max(Config.DiveStartSpeed, speed + Config.DiveBoost)
+	speed += Config.DiveBoost
 	setVerticalVelocity(Config.DiveUpVelocity)
 end
 
@@ -575,7 +590,13 @@ local function onSlideDivePressed()
 		return
 	end
 	if isGrounded() then
-		if not sliding and os.clock() - lastSlideEnd >= Config.SlideCooldown then
+		local now = os.clock()
+		if
+			not sliding
+			and speed >= Config.SlideMinSpeed
+			and now - lastSlideEnd >= Config.SlideCooldown
+			and now >= recoverUntil
+		then
 			startSlide("Feet")
 		end
 	elseif not diveUsed then
@@ -673,11 +694,14 @@ table.insert(
 		if grounded and not wasGrounded then
 			if diving then
 				diving = false
-				if Config.DiveLandIntoSlide and speed > Config.SlideGetUpSpeed then
+				if Config.DiveLandIntoSlide then
+					speed += landingBonus()
 					startSlide("Belly")
 				end
-			elseif Config.SlideOnLandWhenHeld and slideHeld and not sliding and speed > Config.WalkSpeed then
-				-- Landing into a slide keeps all your speed.
+			elseif Config.SlideOnLandWhenHeld and slideHeld and not sliding and speed >= Config.SlideMinSpeed then
+				-- Landing into a slide keeps all your speed, and turns part of
+				-- a big drop into more.
+				speed += landingBonus()
 				startSlide("Feet")
 			elseif speed > Config.SprintSpeed then
 				-- A plain landing costs part of your overspeed.
@@ -703,7 +727,6 @@ table.insert(
 				updateDive(input, dt)
 				wallStrength = 0
 			elseif grounded then
-				groundTimeSinceSlide += dt
 				faceOverride = steer(
 					input,
 					Config.GroundTurnRate,
@@ -716,6 +739,10 @@ table.insert(
 					speed = math.max(0, speed - (Config.WalkSpeed / Config.GroundDecelTime) * dt)
 				end
 				drainOverspeed(Config.GroundOverspeedDecay, dt)
+				if now < recoverUntil then
+					-- Getting up from a belly slide.
+					speed = math.min(speed, Config.WalkSpeed * Config.RecoverySpeedFactor)
+				end
 				wallStrength = 0
 			else
 				faceOverride = steer(input, Config.AirTurnRate, Config.AirAccel, Config.AirAccel, 0, dt)
@@ -742,6 +769,9 @@ table.insert(
 		local targetOffset = if sliding then -Config.SlideCameraDrop else 0
 		cameraOffsetY = lerp(cameraOffsetY, targetOffset, math.min(1, dt * 12))
 		humanoid.CameraOffset = Vector3.new(0, cameraOffsetY, 0)
+
+		-- For next frame's landing check.
+		lastVerticalSpeed = root.AssemblyLinearVelocity.Y
 	end)
 )
 

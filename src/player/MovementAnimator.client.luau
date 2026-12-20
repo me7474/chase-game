@@ -312,7 +312,7 @@ local function updatePoseLayer(rig: Rig, dt: number, now: number, velocity: Vect
 
 	if key then
 		local speed = flat(velocity).Magnitude
-		local range = math.max(1, Config.SlideStartSpeed - Config.SlideGetUpSpeed)
+		local range = math.max(1, Config.SprintSpeed - Config.SlideGetUpSpeed)
 		rig.targets = def.evaluate(now - rig.poseStart, {
 			side = side,
 			pivotHeight = pivotHeight(rig),
@@ -350,7 +350,7 @@ local function updateFeelLayer(rig: Rig, dt: number, velocity: Vector3)
 	local horizontalSpeed = flat(velocity).Magnitude
 	local runFraction = math.clamp(horizontalSpeed / Config.WalkSpeed, 0, 1)
 	local overspeedFraction = math.clamp(
-		(horizontalSpeed - Config.WalkSpeed) / math.max(1, Config.SlideStartSpeed - Config.WalkSpeed),
+		(horizontalSpeed - Config.WalkSpeed) / math.max(1, Config.FastSpeed - Config.WalkSpeed),
 		0,
 		1
 	)

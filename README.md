@@ -14,8 +14,8 @@ Movement is one continuous model rather than separate modes. Your horizontal mot
   to a 28 studs/s sprint over the next second. You stop in about 0.1 s. Your direction
   follows the stick quickly; asking for a big change (more than 120°) plants your feet,
   brakes and goes the new way.
-- **Momentum:** anything above sprint speed is overspeed. It comes from slides, dives and
-  slopes, carries through jumps, and drains slowly. A plain landing costs 40% of it;
+- **Momentum:** anything above sprint speed is overspeed. It comes from slopes and drops
+  (moves keep speed but don't create it on flat ground), carries through jumps, and drains slowly. A plain landing costs 40% of it;
   landing into a slide keeps it. Gentle curves keep your speed; hard cuts drop you back
   to 20, sprint included. You can always juke, but it costs your momentum.
 
@@ -25,9 +25,9 @@ Movement is one continuous model rather than separate modes. Your horizontal mot
 | Space / A | ground | Normal jump. Jumping out of a slide keeps the slide's speed. |
 | (automatic) | in the air after a jump, near a wall | Wall contact. The closer you are and the faster you move along the wall, the more it holds you up and keeps you on it. Steer away or slow down and you peel off. Each wall holds you for up to 0.8 s. |
 | Space / A | in the air, near a wall | Wall jump: kicks you away at 0.8x a normal jump's height, keeping most of your speed along the wall. Each wall works once per airtime, so two facing walls let you climb. |
-| E / X (gamepad) / on-screen button (mobile) | ground | Slide: speed jumps to at least 44 studs/s, then friction and drag slow it. Slopes speed it up or slow it down. Ends below 14 studs/s. The boost needs 0.5 s on the ground (not sliding) since your last slide, so slide/jump chains run out unless you touch down and run. |
-| E / X | air | Dive: a burst to at least 40 studs/s (or +6 on top of your speed) toward the stick, with a small hop. Lands into a belly slide that keeps its speed. Once per airtime. |
-| Hold E | landing | Land straight into a slide and keep your speed. |
+| Hold E / X (gamepad) / on-screen button (mobile) | ground | Slide: keeps the speed you had (needs at least 16 studs/s) and never adds any on flat ground, where friction makes it slower than running. Slopes speed it up. Release to stand; ends below 12 studs/s. 0.5 s cooldown. |
+| E / X | air | Dive: +8 studs/s toward the stick and a small hop, for crossing gaps. Lands in a belly slide that drains speed fast, then a 0.3 s slow get-up, so it never pays off on flat ground. Once per airtime. |
+| Hold E | landing | Land straight into a slide: keeps all your speed (a plain landing loses some), and turns part of a drop bigger than a normal jump into forward speed. |
 
 All tuning numbers are in `src/shared/MovementConfig.luau`, with notes on what each one does.
 

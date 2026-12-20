@@ -17,7 +17,7 @@ local RunService = game:GetService("RunService")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("MovementConfig"))
 
 local BASE_FOV = 70
--- Extra FOV at slide speed (SlideStartSpeed) and above.
+-- Extra FOV at Config.FastSpeed and above.
 local SPEED_FOV = 12
 local FOV_RESPONSE = 6
 -- Camera roll at full wall contact, in degrees.
@@ -58,7 +58,7 @@ RunService:BindToRenderStep("MovementCamera", Enum.RenderPriority.Camera.Value +
 
 	-- Speed FOV.
 	local overspeed = math.clamp(
-		(flatSpeed(velocity) - Config.WalkSpeed) / math.max(1, Config.SlideStartSpeed - Config.WalkSpeed),
+		(flatSpeed(velocity) - Config.WalkSpeed) / math.max(1, Config.FastSpeed - Config.WalkSpeed),
 		0,
 		1
 	)
