@@ -13,7 +13,7 @@ This repo currently holds the **movement prototype**.
 | Space / A | ground | Normal jump |
 | (automatic) | in the air after a jump, near a wall, while moving | Short wall run along the wall (~0.45 s) |
 | Space / A | during the wall run (or 0.1 s after it ends) | Wall jump: kicks you away from the wall at 0.8x the height of a normal jump. Once per airtime. |
-| E / X (gamepad) / on-screen button (mobile) | ground | Slide: burst to 44 studs/s (or your current speed if faster) that bleeds speed (friction + drag), carrying ~22 studs; below 10 studs/s you get back up and walk speed ramps back to 20 over 0.3 s. Jump to cancel. |
+| E / X (gamepad) / on-screen button (mobile) | ground | Slide: burst to 44 studs/s (or your current speed if faster) that bleeds speed (friction + drag), carrying ~20 studs; below 14 studs/s you pop back up and walk speed ramps back to 20 over 0.15 s. Jump to cancel. |
 | E / X | air | Dive: 44 studs/s lunge with a small upward pop that slows in the air, then rolls into a slide that keeps its speed. Once per airtime. |
 
 Wall run, wall jump and dive all reset when you land.
@@ -37,11 +37,10 @@ upload. Running, jumping and falling use Roblox's defaults, with two layers on t
    - The wall run's cadence and lean scale with speed.
    - The wall jump pops into a tuck, then opens out.
    - The dive's pitch follows its arc.
-   - Both slides stay low while fast and rise as they slow down. The feet slide rises
-     to a crouch; the belly slide becomes a push-up lunge. So the end of a slide flows
-     into standing up.
-2. **Body feel**, always on. The torso leans into acceleration and corners, and hard
-   landings dip the body and spring back.
+   - Both slides stay low until the very end, then pop up quickly (the belly slide
+     through a short lunge).
+2. **Body feel**, always on. The torso leans slightly forward when running and speeding
+   up, and hard landings dip the body and spring back.
 
 The character also turns smoothly to face a slide, dive or wall run instead of snapping.
 

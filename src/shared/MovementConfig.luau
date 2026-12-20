@@ -54,7 +54,7 @@ local MovementConfig = {
 	SlideStartSpeed = 44, -- minimum burst; faster incoming speed is kept
 	SlideFriction = 14,
 	SlideDrag = 1.0,
-	SlideGetUpSpeed = 10,
+	SlideGetUpSpeed = 14,
 	SlideCooldown = 0.35,
 	-- How quickly the slide direction bends toward your movement input
 	-- (0 = no steering).
@@ -65,7 +65,7 @@ local MovementConfig = {
 	-- Getting back up --------------------------------------------------------
 	-- After a slide ends, walk speed ramps from your slide speed back up to
 	-- WalkSpeed over this long, instead of snapping straight to full speed.
-	GetUpTime = 0.3,
+	GetUpTime = 0.15,
 
 	-- Dive (E in the air) ----------------------------------------------------
 	DiveStartSpeed = 44, -- minimum burst; faster incoming speed is kept

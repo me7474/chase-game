@@ -30,12 +30,12 @@ local Poses = require(Shared:WaitForChild("MovementPoses"))
 local localPlayer = Players.LocalPlayer
 
 -- Body-feel layer ---------------------------------------------------------
--- Torso lean (degrees) per stud/s^2 of acceleration, and its limits.
-local LEAN_PER_ACCEL = 0.12
-local LEAN_MAX_PITCH = 14
-local LEAN_MAX_ROLL = 16
+-- Torso pitch (degrees) per stud/s^2 of forward acceleration, and its limit.
+-- Only forward/back: rolling into turns looked wrong, so there is none.
+local LEAN_PER_ACCEL = 0.06
+local LEAN_MAX_PITCH = 8
 -- Extra forward lean at full run speed.
-local RUN_LEAN = 6
+local RUN_LEAN = 5
 local LEAN_FREQUENCY = 3.5
 local LEAN_DAMPING = 0.7
 -- Landings faster than this (studs/s downward) dip the body.
@@ -342,12 +342,11 @@ local function updateFeelLayer(rig: Rig, dt: number, velocity: Vector3)
 	local runFraction = math.clamp(flat(velocity).Magnitude / Config.WalkSpeed, 0, 1)
 	local leanTarget = Vector3.zero
 	if grounded then
-		-- Forward is -Z: speeding up leans forward (negative pitch),
-		-- cornering right leans right (negative roll).
+		-- Forward is -Z: speeding up leans forward (negative pitch).
 		leanTarget = Vector3.new(
 			math.clamp(localAccel.Z * LEAN_PER_ACCEL, -LEAN_MAX_PITCH, LEAN_MAX_PITCH) - RUN_LEAN * runFraction,
 			0,
-			math.clamp(-localAccel.X * LEAN_PER_ACCEL, -LEAN_MAX_ROLL, LEAN_MAX_ROLL)
+			0
 		)
 	end
 	stepSpring(rig.lean, leanTarget, LEAN_FREQUENCY, LEAN_DAMPING, dt)

@@ -153,13 +153,14 @@ local slideRising: Pose = {
 	RightShoulder = v(45, 0, 15),
 }
 Poses.Slide = {
-	frequency = 8,
-	damping = 0.6,
-	blendIn = 0.12,
-	blendOut = 0.25,
+	frequency = 10,
+	damping = 0.65,
+	blendIn = 0.1,
+	-- Short: getting up should be a quick pop, not a slow rise.
+	blendOut = 0.12,
 	evaluate = function(t: number, ctx: PoseContext): Pose
-		-- Stay low most of the slide, rise near the end.
-		local low = ctx.slideAmount ^ 0.6
+		-- Stay fully low until the last bit of speed, then start rising.
+		local low = smoothstep(0, 0.2, ctx.slideAmount)
 		local pose = mix(slideRising, slideLow, low)
 		pose.RootOffset = atHeight(1.25, ctx):Lerp(atHeight(2.8, ctx), 1 - low)
 		-- Ground chatter while fast.
@@ -213,12 +214,12 @@ local bellyPushUp: Pose = {
 	RightHip = v(-30, 0, 8),
 }
 Poses.BellySlide = {
-	frequency = 8,
-	damping = 0.55,
+	frequency = 10,
+	damping = 0.6,
 	blendIn = 0.1,
-	blendOut = 0.3,
+	blendOut = 0.15,
 	evaluate = function(t: number, ctx: PoseContext): Pose
-		local flat = ctx.slideAmount ^ 0.6
+		local flat = smoothstep(0, 0.2, ctx.slideAmount)
 		local pose = mix(bellyPushUp, bellyFlat, flat)
 		pose.RootOffset = atHeight(0.7, ctx):Lerp(atHeight(1.9, ctx), 1 - flat)
 		local chatter = math.sin(t * 34) * 2 * flat
