@@ -13,22 +13,44 @@ This repo currently holds the **movement prototype**.
 | Space / A | ground | Normal jump |
 | (automatic) | in the air after a jump, near a wall, while moving | Short wall run along the wall (~0.45 s) |
 | Space / A | during the wall run (or 0.1 s after it ends) | Wall jump: kicks you away from the wall at 0.8x the height of a normal jump. Once per airtime. |
-| E / X (gamepad) / on-screen button (mobile) | ground | Slide: burst to 40 studs/s that bleeds speed (friction + drag); below 8 studs/s you get back up and walk speed ramps back to 20 over 0.3 s. Jump to cancel. |
+| E / X (gamepad) / on-screen button (mobile) | ground | Slide: burst to 44 studs/s (or your current speed if faster) that bleeds speed (friction + drag), carrying ~22 studs; below 10 studs/s you get back up and walk speed ramps back to 20 over 0.3 s. Jump to cancel. |
 | E / X | air | Dive: 44 studs/s lunge with a small upward pop that slows in the air, then rolls into a slide that keeps its speed. Once per airtime. |
 
 Wall run, wall jump and dive all reset when you land.
 
 All tuning numbers are in `src/shared/MovementConfig.luau`.
 
-The controller writes the current state to the character attribute `MoveState`
-(`Default`, `WallRun`, `WallJump`, `Slide`, `Dive`), so animation, sound or tag
-logic can read it without touching the movement code.
+The controller writes the current state to the character attributes `MoveState`
+(`Default`, `WallRun`, `WallJump`, `Slide`, `Dive`) and `MoveVariant` (`Left`/`Right`/`Cling`
+for wall moves, `Feet`/`Belly` for slides), so sound or tag logic can read it without
+touching the movement code.
+
+## Animations
+
+The game uses **R6** characters. Each move has a procedural pose, built in code so there
+are no animation assets to upload: wall run (a run cycle leaning away from the wall),
+wall jump (a tuck with arms flung up), slide (feet first, leaning back), dive (superman),
+and belly slide (when a dive lands). Leaving a slide eases back to standing over the
+get-up time. Running, jumping and falling keep Roblox's default R6 animations.
+
+![Pose reference](docs/poses.png)
+
+- Poses are in `src/shared/MovementPoses.luau`, as joint angles in degrees. The header
+  comment explains which way each axis bends.
+- `src/player/MovementAnimator.client.luau` plays them on every character. It blends
+  them over the default animations and also animates other players.
+- Other players' states reach you through the `ReplicatedStorage.MovementState`
+  RemoteEvent and `src/server/MovementReplication.server.luau`.
 
 ## Layout
 
 ```
 src/shared/MovementConfig.luau                  -> ReplicatedStorage.Shared.MovementConfig (ModuleScript)
+src/shared/MovementPoses.luau                   -> ReplicatedStorage.Shared.MovementPoses (ModuleScript)
+(project file)                                  -> ReplicatedStorage.MovementState (RemoteEvent)
 src/character/MovementController.client.luau    -> StarterPlayer.StarterCharacterScripts.MovementController (LocalScript)
+src/player/MovementAnimator.client.luau         -> StarterPlayer.StarterPlayerScripts.MovementAnimator (LocalScript)
+src/server/MovementReplication.server.luau      -> ServerScriptService.Server.MovementReplication (Script)
 src/server/TestCourse.server.luau               -> ServerScriptService.Server.TestCourse (Script)
 ```
 
@@ -56,6 +78,6 @@ The project file is `default.project.json`, pinned to **Rojo 7.8.1**.
 To get a place file without a live sync, run `rojo build -o chase-game.rbxlx` and open
 the result in Studio.
 
-**Without Rojo:** recreate the three scripts by hand in the places listed above
-(make a Folder named `Shared` in ReplicatedStorage for the config) and paste in the
-file contents.
+**Without Rojo:** recreate the scripts by hand in the places listed above (make a
+Folder named `Shared` and a RemoteEvent named `MovementState` in ReplicatedStorage) and
+paste in the file contents.

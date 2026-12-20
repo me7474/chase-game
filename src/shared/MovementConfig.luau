@@ -51,10 +51,10 @@ local MovementConfig = {
 	--   Friction        (a constant, studs/s per second)
 	-- + Drag * speed    (so you bleed speed fastest right at the start)
 	-- and you get back up once you drop below SlideGetUpSpeed.
-	SlideStartSpeed = 40, -- minimum burst; faster incoming speed is kept
-	SlideFriction = 20,
-	SlideDrag = 1.5,
-	SlideGetUpSpeed = 8,
+	SlideStartSpeed = 44, -- minimum burst; faster incoming speed is kept
+	SlideFriction = 14,
+	SlideDrag = 1.0,
+	SlideGetUpSpeed = 10,
 	SlideCooldown = 0.35,
 	-- How quickly the slide direction bends toward your movement input
 	-- (0 = no steering).

@@ -5,6 +5,9 @@
     "ReplicatedStorage": {
       "Shared": {
         "$path": "src/shared"
+      },
+      "MovementState": {
+        "$className": "RemoteEvent"
       }
     },
     "ServerScriptService": {
@@ -13,6 +16,10 @@
       }
     },
     "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "$className": "StarterPlayerScripts",
+        "$path": "src/player"
+      },
       "StarterCharacterScripts": {
         "$className": "StarterCharacterScripts",
         "$path": "src/character"

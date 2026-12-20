@@ -16,9 +16,11 @@
 	LinearVelocity constraint on the HumanoidRootPart so the Humanoid's own
 	controller can't fight it.
 
-	The current state is mirrored to the character attribute "MoveState"
-	("Default" | "WallRun" | "WallJump" | "Slide" | "Dive") so animation,
-	sound or tag-hitbox scripts can react to it later.
+	The current state is mirrored to the character attributes "MoveState"
+	("Default" | "WallRun" | "WallJump" | "Slide" | "Dive") and "MoveVariant"
+	("" | "Left" | "Right" | "Cling" for wall moves, "Feet" | "Belly" for
+	slides), and sent to the server (ReplicatedStorage.MovementState) so other
+	players' clients can animate this character too.
 ]]
 
 local ContextActionService = game:GetService("ContextActionService")
@@ -27,6 +29,7 @@ local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
 
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("MovementConfig"))
+local stateRemote = ReplicatedStorage:WaitForChild("MovementState") :: RemoteEvent
 
 local character = (script.Parent :: any) :: Model
 local humanoid = character:WaitForChild("Humanoid") :: Humanoid
@@ -180,6 +183,7 @@ local wallNormal = Vector3.zero
 local wallAlongDir = Vector3.zero
 local wallAlongSpeed = 0
 local lastWallRunEnd = -math.huge
+local wallVariant = "Cling"
 
 -- Slide / dive data.
 local slideDir = Vector3.zero
@@ -194,13 +198,16 @@ local getUpStart = -math.huge
 
 local cameraOffsetY = 0
 
-local function setState(newState: MoveState)
+local function setState(newState: MoveState, variant: string?)
 	state = newState
 	stateStart = os.clock()
+	local moveVariant = variant or ""
 	character:SetAttribute("MoveState", newState)
+	character:SetAttribute("MoveVariant", moveVariant)
+	stateRemote:FireServer(newState, moveVariant)
 
-	-- Slides and dives lock facing to their travel direction.
-	humanoid.AutoRotate = not (newState == "Slide" or newState == "Dive")
+	-- Wall runs, slides and dives lock facing to their travel direction.
+	humanoid.AutoRotate = not (newState == "WallRun" or newState == "Slide" or newState == "Dive")
 
 	if newState == "Default" then
 		release()
@@ -248,7 +255,15 @@ local function startWallRun(wall: RaycastResult)
 	wallAlongDir = if along.Magnitude > 1 then along.Unit else safeUnit(fallback, Vector3.zero)
 	wallAlongSpeed = math.clamp(along.Magnitude, Config.WallRunMinSpeed, Config.WallRunMaxSpeed)
 	wallRunUsed = true
-	setState("WallRun")
+
+	-- Which side the wall is on, relative to the direction we're running.
+	if wallAlongDir.Magnitude < 1e-3 then
+		wallVariant = "Cling"
+	else
+		local right = wallAlongDir:Cross(Vector3.yAxis)
+		wallVariant = if -wallNormal:Dot(right) > 0 then "Right" else "Left"
+	end
+	setState("WallRun", wallVariant)
 end
 
 local function endWallRun()
@@ -274,6 +289,12 @@ local function updateWallRun(elapsed: number, grounded: boolean)
 	wallNormal = safeUnit(flat(result.Normal), wallNormal)
 	local along = wallAlongDir - wallNormal * wallAlongDir:Dot(wallNormal)
 	wallAlongDir = safeUnit(along, Vector3.zero)
+
+	if wallAlongDir.Magnitude > 1e-3 then
+		faceDirection(wallAlongDir)
+	else
+		faceDirection(-wallNormal)
+	end
 
 	local alpha = elapsed / Config.WallRunDuration
 	local vertical = lerp(Config.WallRunStartUpVelocity, Config.WallRunEndUpVelocity, alpha)
@@ -303,7 +324,7 @@ local function wallJump()
 	local horizontal = wallNormal * Config.WallJumpPushOff
 		+ wallAlongDir * wallAlongSpeed * Config.WallJumpAlongCarry
 
-	setState("WallJump")
+	setState("WallJump", wallVariant)
 	-- Lock horizontal velocity for a moment; Y is left to gravity.
 	drive(horizontal, false)
 	root.AssemblyLinearVelocity = horizontal + Vector3.new(0, upVelocity, 0)
@@ -352,10 +373,11 @@ end
 -- Slide
 --------------------------------------------------------------------------------
 
-local function startSlide(direction: Vector3, startSpeed: number)
+-- kind: "Feet" for a normal slide, "Belly" when landing out of a dive.
+local function startSlide(direction: Vector3, startSpeed: number, kind: string)
 	slideDir = direction
 	slideSpeed = startSpeed
-	setState("Slide")
+	setState("Slide", kind)
 	faceDirection(slideDir)
 	drive(slideDir * slideSpeed, false)
 end
@@ -421,7 +443,7 @@ local function updateDive(dt: number, elapsed: number, grounded: boolean)
 	if grounded then
 		if Config.DiveLandIntoSlide and diveSpeed > Config.SlideGetUpSpeed then
 			-- Keep the dive's momentum into the slide.
-			startSlide(diveDir, diveSpeed)
+			startSlide(diveDir, diveSpeed, "Belly")
 		else
 			startGetUp(diveSpeed)
 			setState("Default")
@@ -452,7 +474,7 @@ local function onSlideDivePressed()
 
 	if isGrounded() then
 		if state == "Default" and os.clock() - lastSlideEnd >= Config.SlideCooldown then
-			startSlide(inputDirection(), math.max(Config.SlideStartSpeed, flat(root.AssemblyLinearVelocity).Magnitude))
+			startSlide(inputDirection(), math.max(Config.SlideStartSpeed, flat(root.AssemblyLinearVelocity).Magnitude), "Feet")
 		end
 	elseif not diveUsed and (state == "Default" or state == "WallRun" or state == "WallJump") then
 		startDive()
