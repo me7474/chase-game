@@ -10,12 +10,14 @@ This repo currently holds the **movement prototype**.
 Movement is one continuous model rather than separate modes. Your horizontal motion is a
 **speed** and a **direction**, tracked separately:
 
-- **Running:** you reach 20 studs/s in about 0.12 s and stop in about 0.1 s. Your direction
+- **Running:** you reach 20 studs/s in about 0.2 s, then running straight keeps building
+  to a 28 studs/s sprint over the next second. You stop in about 0.1 s. Your direction
   follows the stick quickly; asking for a big change (more than 120°) plants your feet,
-  brakes and goes the new way, so a full 180° juke takes about 0.23 s.
-- **Momentum:** anything above 20 studs/s is overspeed. It comes from slides, dives and
-  slopes, carries through jumps, and drains slowly. Gentle curves keep it; hard cuts burn
-  it. You can always juke, but it costs your speed.
+  brakes and goes the new way.
+- **Momentum:** anything above sprint speed is overspeed. It comes from slides, dives and
+  slopes, carries through jumps, and drains slowly. A plain landing costs 40% of it;
+  landing into a slide keeps it. Gentle curves keep your speed; hard cuts drop you back
+  to 20, sprint included. You can always juke, but it costs your momentum.
 
 | Input | Where | What happens |
 |---|---|---|
@@ -23,7 +25,7 @@ Movement is one continuous model rather than separate modes. Your horizontal mot
 | Space / A | ground | Normal jump. Jumping out of a slide keeps the slide's speed. |
 | (automatic) | in the air after a jump, near a wall | Wall contact. The closer you are and the faster you move along the wall, the more it holds you up and keeps you on it. Steer away or slow down and you peel off. Each wall holds you for up to 0.8 s. |
 | Space / A | in the air, near a wall | Wall jump: kicks you away at 0.8x a normal jump's height, keeping most of your speed along the wall. Each wall works once per airtime, so two facing walls let you climb. |
-| E / X (gamepad) / on-screen button (mobile) | ground | Slide: speed jumps to at least 44 studs/s (only once every 1.2 s), then friction and drag slow it. Slopes speed it up or slow it down. Ends below 14 studs/s. |
+| E / X (gamepad) / on-screen button (mobile) | ground | Slide: speed jumps to at least 44 studs/s, then friction and drag slow it. Slopes speed it up or slow it down. Ends below 14 studs/s. The boost needs 0.5 s on the ground (not sliding) since your last slide, so slide/jump chains run out unless you touch down and run. |
 | E / X | air | Dive: a burst to at least 40 studs/s (or +6 on top of your speed) toward the stick, with a small hop. Lands into a belly slide that keeps its speed. Once per airtime. |
 | Hold E | landing | Land straight into a slide and keep your speed. |
 
@@ -89,7 +91,8 @@ src/server/MovementReplication.server.luau      -> ServerScriptService.Server.Mo
 src/server/TestCourse.server.luau               -> ServerScriptService.Server.TestCourse (Script)
 ```
 
-`TestCourse` builds a small sandbox: a long wall to wall-run on, a platform you can
+`TestCourse` builds a small sandbox (it has no floor of its own, so use a place with a
+baseplate): a long wall to wall-run on, a platform you can
 only reach with a wall jump, a gap you need a dive to clear, a slide lane, a ramp to
 slide down, and two facing walls to climb between.
 Delete it when you have a real map.

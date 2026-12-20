@@ -18,8 +18,8 @@ local RunService = game:GetService("RunService")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("MovementConfig"))
 
 local SMOKE_TEXTURE = "rbxasset://textures/particles/smoke_main.dds"
--- Trail shows above this speed.
-local TRAIL_SPEED = Config.WalkSpeed + 6
+-- Trail shows above this speed (a bit over full sprint).
+local TRAIL_SPEED = Config.SprintSpeed + 3
 -- Slide dust: particles per second per stud/s of speed.
 local SLIDE_DUST_RATE = 0.9
 local WALL_DUST_RATE = 35

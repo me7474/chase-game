@@ -29,9 +29,6 @@ local WALL = Color3.fromRGB(120, 130, 150)
 local PLATFORM = Color3.fromRGB(230, 170, 70)
 local ORIGIN = Vector3.new(0, 0, -40)
 
--- Floor, in case the place has no baseplate.
-part("Floor", Vector3.new(200, 2, 200), CFrame.new(ORIGIN + Vector3.new(0, -1, 0)), Color3.fromRGB(90, 160, 90))
-
 -- 1) Long wall: sprint alongside it, jump, and you'll run along it briefly.
 part("LongWall", Vector3.new(2, 18, 70), CFrame.new(ORIGIN + Vector3.new(-30, 9, 10)), WALL)
 

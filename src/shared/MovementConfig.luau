@@ -8,17 +8,19 @@
 
 	How the model works, in one paragraph:
 	Horizontal motion is a SPEED and a DIRECTION, tracked separately. Steering
-	turns the direction at a limited rate; speed rises toward WalkSpeed while
-	you hold a direction. Anything above WalkSpeed is "overspeed" (from slides,
-	dives, downhill) and drains slowly, so it carries through jumps. Turning
-	hard burns overspeed, so juking is always possible but costs your momentum.
+	turns the direction at a limited rate. Holding a direction gets you to
+	WalkSpeed quickly, then running straight keeps building to SprintSpeed.
+	Anything above SprintSpeed is "overspeed" (from slides, dives, downhill):
+	it drains slowly and carries through jumps, but plain landings cost some
+	of it. Hard turns drop you back to WalkSpeed, so juking is always possible
+	but costs your momentum.
 ]]
 
 local MovementConfig = {
 	-- Running -----------------------------------------------------------------
 	WalkSpeed = 20,
 	-- Time to reach WalkSpeed from standing, and to stop with no input.
-	GroundAccelTime = 0.12,
+	GroundAccelTime = 0.2,
 	GroundDecelTime = 0.1,
 	-- How fast your direction follows the stick on the ground (degrees/s).
 	GroundTurnRate = 800,
@@ -27,14 +29,22 @@ local MovementConfig = {
 	-- arcing around. This is what makes cuts and jukes crisp.
 	ReverseAngle = 120,
 
+	-- Sprint: keep running straight (full stick, gentle turns) and speed keeps
+	-- building from WalkSpeed up to SprintSpeed over SprintBuildTime.
+	SprintSpeed = 28,
+	SprintBuildTime = 1.0,
+
 	-- Momentum ------------------------------------------------------------------
-	-- Overspeed (speed above WalkSpeed) drains at these rates.
+	-- Overspeed (speed above SprintSpeed) drains at these rates.
 	GroundOverspeedDecay = 10,
 	AirOverspeedDecay = 3,
-	-- Turning faster than this (degrees/s) burns overspeed: gentle curves
-	-- keep it, hard cuts lose it.
+	-- Share of overspeed lost on a plain landing (landing into a slide or
+	-- belly slide keeps it all). Stops jump chains from holding speed forever.
+	LandingOverspeedLoss = 0.4,
+	-- Turning faster than this (degrees/s) burns speed above WalkSpeed:
+	-- gentle curves keep it, hard cuts lose it (sprint included).
 	CutTurnRate = 170,
-	-- Fraction of overspeed lost per radian turned beyond CutTurnRate.
+	-- Fraction of speed above WalkSpeed lost per radian turned beyond CutTurnRate.
 	CutPenalty = 1.5,
 	-- Hard cap on horizontal speed.
 	MaxSpeed = 60,
@@ -46,11 +56,12 @@ local MovementConfig = {
 	AirTurnRate = 290,
 
 	-- Slide (E on the ground) -------------------------------------------------
-	-- A slide sets your speed to at least SlideStartSpeed. That boost only
-	-- applies once per SlideBoostCooldown, so slide-hopping keeps speed but
-	-- can't farm it.
+	-- A slide sets your speed to at least SlideStartSpeed, but only if you've
+	-- spent SlideRechargeTime on the ground (not sliding) since your last
+	-- slide. Slide -> jump -> land -> slide gets no new boost, so chains run
+	-- out of speed; you have to touch down and run to earn the next one.
 	SlideStartSpeed = 44,
-	SlideBoostCooldown = 1.2,
+	SlideRechargeTime = 0.5,
 	-- Minimum time between slides.
 	SlideCooldown = 0.35,
 	-- Speed loss per second: SlideFriction + SlideDrag * speed.
@@ -73,7 +84,7 @@ local MovementConfig = {
 	DiveBoost = 6,
 	DiveUpVelocity = 14,
 	DiveTurnRate = 85,
-	-- Dive speed drains at this rate (down to WalkSpeed).
+	-- Dive speed drains at this rate (down to SprintSpeed).
 	DiveDecay = 10,
 	-- Landing a dive rolls into a belly slide that keeps the dive's speed.
 	DiveLandIntoSlide = true,

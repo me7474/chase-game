@@ -8,10 +8,12 @@
 	jumps keep the vertical axis). The Humanoid still handles standing,
 	stairs, slopes and ground jumps.
 
-	  * Running: speed eases toward WalkSpeed; direction follows the stick at
-	    a turn rate. Big direction changes plant and brake (crisp jukes).
-	  * Momentum: speed above WalkSpeed ("overspeed") drains slowly and carries
-	    through jumps. Hard turns burn it; gentle curves keep it.
+	  * Running: speed eases up to WalkSpeed, then keeps building to
+	    SprintSpeed while you run straight. Direction follows the stick at a
+	    turn rate. Big direction changes plant and brake (crisp jukes).
+	  * Momentum: speed above SprintSpeed ("overspeed") drains slowly and
+	    carries through jumps; plain landings cost some of it. Hard turns burn
+	    everything above WalkSpeed; gentle curves keep it.
 	  * Slide (E on the ground): a modifier, not a mode. Friction and drag
 	    instead of acceleration, slopes speed you up or slow you down.
 	  * Dive (E in the air): a burst of speed plus a small hop, then a belly
@@ -164,7 +166,9 @@ local lastCommanded = Vector3.zero
 local sliding = false
 local slideKind = "Feet"
 local lastSlideEnd = -math.huge
-local lastSlideBoost = -math.huge
+-- Time spent on the ground, not sliding, since the last slide. A slide only
+-- boosts once this reaches SlideRechargeTime, so slide/jump chains run dry.
+local groundTimeSinceSlide = math.huge
 local airborneSince = -math.huge
 local diving = false
 
@@ -217,15 +221,25 @@ local function applyCutPenalty(turned: number, dt: number)
 	end
 end
 
+-- Drain speed above SprintSpeed at `rate`.
 local function drainOverspeed(rate: number, dt: number)
-	if speed > Config.WalkSpeed then
-		speed = math.max(Config.WalkSpeed, speed - rate * dt)
+	if speed > Config.SprintSpeed then
+		speed = math.max(Config.SprintSpeed, speed - rate * dt)
 	end
 end
 
 -- Shared steering for ground and air. Returns the direction the body should
 -- face while braking for a reversal (nil otherwise).
-local function steer(input: Vector3, turnRate: number, accel: number, brake: number, dt: number): Vector3?
+-- `sprintBuild` is how fast speed builds from WalkSpeed toward SprintSpeed
+-- while running straight (0 in the air).
+local function steer(
+	input: Vector3,
+	turnRate: number,
+	accel: number,
+	brake: number,
+	sprintBuild: number,
+	dt: number
+): Vector3?
 	local inputAmount = math.min(1, input.Magnitude)
 	if inputAmount < 0.05 then
 		return nil
@@ -241,18 +255,30 @@ local function steer(input: Vector3, turnRate: number, accel: number, brake: num
 			direction = want
 		end
 		return want
-	else
-		local turned
+	end
+
+	local turned = 0
+	if speed >= 0.5 then
 		direction, turned = rotateToward(direction, want, math.rad(turnRate) * dt)
 		applyCutPenalty(turned, dt)
 	end
 
 	local target = Config.WalkSpeed * inputAmount
+	local fullStick = inputAmount > 0.9
 	if speed < target then
 		speed = math.min(target, speed + accel * dt)
-	elseif speed <= Config.WalkSpeed and speed > target then
+	elseif not fullStick and speed > target and speed <= Config.SprintSpeed then
 		-- Partial stick: settle down to the slower target.
 		speed = math.max(target, speed - brake * dt)
+	elseif
+		fullStick
+		and sprintBuild > 0
+		and speed >= Config.WalkSpeed * 0.98
+		and speed < Config.SprintSpeed
+		and turned <= math.rad(Config.CutTurnRate) * dt
+	then
+		-- Running straight: build toward sprint speed.
+		speed = math.min(Config.SprintSpeed, speed + sprintBuild * dt)
 	end
 	return nil
 end
@@ -262,7 +288,6 @@ end
 --------------------------------------------------------------------------------
 
 local function startSlide(kind: string)
-	local now = os.clock()
 	sliding = true
 	slideKind = kind
 	diving = false
@@ -270,10 +295,10 @@ local function startSlide(kind: string)
 	if speed < 2 then
 		direction = safeUnit(flat(humanoid.MoveDirection), facingDirection())
 	end
-	if kind == "Feet" and now - lastSlideBoost >= Config.SlideBoostCooldown then
+	if kind == "Feet" and groundTimeSinceSlide >= Config.SlideRechargeTime then
 		speed = math.max(speed, Config.SlideStartSpeed)
-		lastSlideBoost = now
 	end
+	groundTimeSinceSlide = 0
 end
 
 local function endSlide()
@@ -652,7 +677,11 @@ table.insert(
 					startSlide("Belly")
 				end
 			elseif Config.SlideOnLandWhenHeld and slideHeld and not sliding and speed > Config.WalkSpeed then
+				-- Landing into a slide keeps all your speed.
 				startSlide("Feet")
+			elseif speed > Config.SprintSpeed then
+				-- A plain landing costs part of your overspeed.
+				speed = Config.SprintSpeed + (speed - Config.SprintSpeed) * (1 - Config.LandingOverspeedLoss)
 			end
 		elseif not grounded and wasGrounded then
 			airborneSince = now
@@ -674,11 +703,13 @@ table.insert(
 				updateDive(input, dt)
 				wallStrength = 0
 			elseif grounded then
+				groundTimeSinceSlide += dt
 				faceOverride = steer(
 					input,
 					Config.GroundTurnRate,
 					Config.WalkSpeed / Config.GroundAccelTime,
 					Config.WalkSpeed / Config.GroundDecelTime,
+					(Config.SprintSpeed - Config.WalkSpeed) / Config.SprintBuildTime,
 					dt
 				)
 				if input.Magnitude < 0.05 then
@@ -687,7 +718,7 @@ table.insert(
 				drainOverspeed(Config.GroundOverspeedDecay, dt)
 				wallStrength = 0
 			else
-				faceOverride = steer(input, Config.AirTurnRate, Config.AirAccel, Config.AirAccel, dt)
+				faceOverride = steer(input, Config.AirTurnRate, Config.AirAccel, Config.AirAccel, 0, dt)
 				drainOverspeed(Config.AirOverspeedDecay, dt)
 				touchingWall = updateWall(input, dt)
 			end
